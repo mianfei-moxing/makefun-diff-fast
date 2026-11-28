@@ -39,6 +39,7 @@ jobs:
           sudo chown "$(id -u):$(id -g)" /input /output
 
           entries=(leviet adhitya bumz)
+          failed=0
           for n in $(seq 1200 1299); do
             seed="$(printf '%064x' "$n")"
             rm -rf /tmp/gen-input /tmp/gen-output
@@ -50,22 +51,30 @@ jobs:
 
             for entry in "${entries[@]}"; do
               rm -f /output/answers.json
-              node "/tmp/$entry/main.ts"
-              node -e '
-                const fs = require("node:fs");
-                const answers = JSON.parse(fs.readFileSync("/output/answers.json", "utf8"));
-                const expected = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-                if (answers.length !== expected.cases.length) throw new Error("answer count");
-                for (let i = 0; i < answers.length; i++) {
-                  if (answers[i] !== expected.cases[i].output) {
-                    throw new Error(`${process.argv[2]} seed ${process.argv[3]} case ${i} differs`);
+              if node "/tmp/$entry/main.ts" && node -e '
+                  const fs = require("node:fs");
+                  const answers = JSON.parse(fs.readFileSync("/output/answers.json", "utf8"));
+                  const expected = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+                  if (answers.length !== expected.cases.length) throw new Error("answer count");
+                  for (let i = 0; i < answers.length; i++) {
+                    if (answers[i] !== expected.cases[i].output) {
+                      throw new Error(`${process.argv[2]} seed ${process.argv[3]} case ${i} differs`);
+                    }
                   }
-                }
-              ' /tmp/gen-output/reference/expected.json "$entry" "$n"
+                ' /tmp/gen-output/reference/expected.json "$entry" "$n"; then
+                :
+              else
+                echo "::error::$entry failed on seed $n"
+                failed=1
+              fi
             done
             echo "seed $n: ok"
           done
+          if ((failed)); then
+            exit 1
+          fi
       - name: Compare practice output and CPU
+        if: always()
         run: |
           set -euo pipefail
           KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
