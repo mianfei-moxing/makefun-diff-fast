@@ -36,11 +36,13 @@ static inline int eq_prefix(const char *a, const char *b, size_t n) {
 #define SYS_close      3
 #define SYS_fstat      5
 #define SYS_mmap       9
+#define SYS_ftruncate  77
 #define SYS_exit_group 231
 #define SYS_openat     257
 
 #define AT_FDCWD        (-100)
 #define O_RDONLY        0
+#define O_RDWR          2
 #define O_WRONLY        1
 #define O_CREAT         64
 #define O_TRUNC         512
@@ -83,6 +85,7 @@ static inline long sc6(long n, long a1, long a2, long a3, long a4, long a5, long
 
 static inline void sys_exit_group(int code) { sc1(SYS_exit_group, code); __builtin_unreachable(); }
 static inline long sys_openat(const char *path, int flags, int mode) { return sc4(SYS_openat, AT_FDCWD, (long)path, flags, mode); }
+static inline long sys_ftruncate(long fd, uint64_t len) { return sc2(SYS_ftruncate, fd, (long)len); }
 static inline long sys_write_all(long fd, const uint8_t *buf, size_t n) {
   size_t off = 0;
   while (off < n) {
@@ -255,6 +258,11 @@ static uint32_t       g_chg_cnt, g_cur_o, g_cur_p, g_tot_del, g_tot_ins;
 static int            g_err;
 static int            g_is_crlf;
 static int            g_ht_dirty;
+#ifdef USE_OUTPUT_MMAP
+static uint8_t       *g_out_map;
+static uint32_t       g_out_written;
+static uint8_t       *out_buf;
+#endif
 
 #define old_off (W->old_off)
 #define new_off (W->new_off)
@@ -264,7 +272,9 @@ static int            g_ht_dirty;
 #define id_fl   (W->u.w.id_fl)
 #define id_pos  (W->u.w.id_pos)
 #define ht_arr  (W->u.w.p.scan.ht)
+#ifndef USE_OUTPUT_MMAP
 #define out_buf (W->u.out_buf)
+#endif
 
 static const char DIGITS200[200] =
   "0001020304050607080910111213141516171819"
@@ -287,15 +297,25 @@ static void zero_ht_avx2(void) {
 
 // ===================== Output Buffer (800 KiB Overlaid -> 1 SYS_write per case!) =====================
 static inline void out_flush(void) {
+#ifdef USE_OUTPUT_MMAP
+  g_out_written += g_out_pos;
+  g_out_pos = 0;
+#else
   if (g_out_pos > 0) {
     if (sys_write_all(g_out_fd, out_buf, g_out_pos) < 0) g_err = 1;
     g_out_pos = 0;
   }
+#endif
 }
 static inline void out_ensure(uint32_t need) {
+#ifndef USE_OUTPUT_MMAP
   if (__builtin_expect(g_out_pos + need > OUT_CAP, 0)) out_flush();
+#else
+  (void)need;
+#endif
 }
 static inline void out_bytes(const void *src, uint32_t len) {
+#ifndef USE_OUTPUT_MMAP
   if (__builtin_expect(g_out_pos + len > OUT_CAP, 0)) {
     out_flush();
     if (len > OUT_CAP) {
@@ -303,6 +323,7 @@ static inline void out_bytes(const void *src, uint32_t len) {
       return;
     }
   }
+#endif
   uint8_t *dst = out_buf + g_out_pos;
   const uint8_t *s = (const uint8_t *)src;
   for (uint32_t i = 0; i < len; i++) dst[i] = s[i];
@@ -662,6 +683,7 @@ static void emit_range_avx2(uint8_t op, const uint32_t *offs, uint32_t s, uint32
   for (uint32_t i = s; i < e; i++) {
     uint32_t o1 = offs[i + 1], len = o1 - o0;
     const uint8_t *src = base + o0;
+#ifndef USE_OUTPUT_MMAP
     if (__builtin_expect(pos + len + 128 > OUT_CAP, 0)) {
       g_out_pos = pos; out_flush(); pos = 0;
       if (__builtin_expect(len + 128 > OUT_CAP, 0)) {
@@ -671,6 +693,7 @@ static void emit_range_avx2(uint8_t op, const uint32_t *offs, uint32_t s, uint32
         continue;
       }
     }
+#endif
     ob[pos++] = op;
     if (__builtin_expect(len <= 32 && (safe128 || src + 32 <= end), 1)) {
       _mm256_storeu_si256((__m256i *)(ob + pos), _mm256_loadu_si256((const __m256i *)src));
@@ -720,6 +743,7 @@ static void emit_range_sse2(uint8_t op, const uint32_t *offs, uint32_t s, uint32
   for (uint32_t i = s; i < e; i++) {
     uint32_t o1 = offs[i + 1], len = o1 - o0;
     const uint8_t *src = base + o0;
+#ifndef USE_OUTPUT_MMAP
     if (pos + len + 80 > OUT_CAP) {
       g_out_pos = pos; out_flush(); pos = 0;
       if (len + 80 > OUT_CAP) {
@@ -729,6 +753,7 @@ static void emit_range_sse2(uint8_t op, const uint32_t *offs, uint32_t s, uint32
         continue;
       }
     }
+#endif
     ob[pos++] = op;
     if (len <= 64 && src + 64 <= end) {
       _mm_storeu_si128((__m128i *)(ob + pos), _mm_loadu_si128((const __m128i *)src));
@@ -759,6 +784,9 @@ static void emit_range_sse2(uint8_t op, const uint32_t *offs, uint32_t s, uint32
 }
 
 static void emit_patch(uint32_t oldN, uint32_t newM, int isFirst, int isLast, int useAvx2) {
+#ifdef USE_OUTPUT_MMAP
+  out_buf = g_out_map + g_out_written;
+#endif
   g_out_pos = 0;
   out_buf[g_out_pos++] = isFirst ? '[' : ',';
   out_buf[g_out_pos++] = '"';
@@ -1094,16 +1122,16 @@ static int64_t scan_old_avx2(uint32_t pos) {
     if (__builtin_expect(batch.n == SCAN_BATCH, 0) && \
         __builtin_expect(flush_scan_batch(&batch, end) < 0, 0)) return -1; \
   } else { \
-    int _id; FAST_INTERN_A((START), _len, (IDX), _id); \
-    if (__builtin_expect(_id < 0, 0)) return -1; \
-    arr_a[(IDX)] = (uint16_t)_id; \
+    int _res; FAST_INTERN_A((START), _len, (IDX), _res); \
+    if (__builtin_expect(_res < 0, 0)) return -1; \
+    arr_a[(IDX)] = (uint16_t)_res; \
   } \
 } while (0)
 #else
 #define ADD_OLD_LINE(START, LEN, IDX) do { \
-  int _id; FAST_INTERN_A((START), (LEN), (IDX), _id); \
-  if (__builtin_expect(_id < 0, 0)) return -1; \
-  arr_a[(IDX)] = (uint16_t)_id; \
+  int _res; FAST_INTERN_A((START), (LEN), (IDX), _res); \
+  if (__builtin_expect(_res < 0, 0)) return -1; \
+  arr_a[(IDX)] = (uint16_t)_res; \
 } while (0)
 #endif
 
@@ -1812,8 +1840,19 @@ static void init_entry(int argc, char **argv, char **envp) {
   if (!W) return;
 #endif
 
+#ifdef USE_OUTPUT_MMAP
+  long outFd = sys_openat(outPathPtr, O_RDWR | O_CREAT | O_TRUNC, 0644);
+#else
   long outFd = sys_openat(outPathPtr, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+#endif
   if (outFd < 0) return;
+#ifdef USE_OUTPUT_MMAP
+  uint64_t outCap = fsz * 2 + 4096;
+  if (sys_ftruncate(outFd, outCap) < 0) { sys_close(outFd); return; }
+  long outMap = sc6(SYS_mmap, 0, (long)outCap, PROT_READ | PROT_WRITE, MAP_SHARED, outFd, 0);
+  if (outMap < 0 && outMap >= -4095) { sys_close(outFd); return; }
+  g_out_map = (uint8_t *)outMap;
+#endif
 #ifdef ENABLE_PROF
   t_mmap = now_ns() - _tStart;
 #endif
@@ -1829,6 +1868,9 @@ static void init_entry(int argc, char **argv, char **envp) {
     has_avx2_fast();
 #endif
   int ok = run_all_cases(useAvx2);
+#ifdef USE_OUTPUT_MMAP
+  if (ok == 0 && sys_ftruncate(outFd, g_out_written) < 0) ok = -1;
+#endif
   sys_close(outFd);
 #ifdef ENABLE_PROF
   uint64_t _tEnd = now_ns();
