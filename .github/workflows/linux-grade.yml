@@ -44,3 +44,43 @@ jobs:
               cp /output/answers.json /tmp/answers-first.json
             fi
           done
+      - name: Compare native CPU time
+        run: |
+          mkdir -p /tmp/orig
+          git archive 75e3c4b10312895f30cec9691e9b605874a38871 | tar -x -C /tmp/orig
+          python3 - <<'PY'
+          import os
+          import resource
+          import statistics
+          import subprocess
+
+          def measure(entry, rounds):
+              values = []
+              for _ in range(rounds):
+                  try:
+                      os.remove("/output/answers.json")
+                  except FileNotFoundError:
+                      pass
+                  before = resource.getrusage(resource.RUSAGE_CHILDREN)
+                  subprocess.run(["node", entry], check=True)
+                  after = resource.getrusage(resource.RUSAGE_CHILDREN)
+                  values.append(
+                      round(
+                          (
+                              after.ru_utime
+                              - before.ru_utime
+                              + after.ru_stime
+                              - before.ru_stime
+                          )
+                          * 1_000_000
+                      )
+                  )
+              return values
+
+          original = measure("/tmp/orig/main.ts", 40)
+          mapped = measure(f"{os.environ['GITHUB_WORKSPACE']}/main.ts", 40)
+          print("original_us", original)
+          print("mmap_us", mapped)
+          print("original_median_us", statistics.median(original))
+          print("mmap_median_us", statistics.median(mapped))
+          PY
