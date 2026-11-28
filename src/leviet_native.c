@@ -189,6 +189,16 @@ typedef struct { uint16_t lx, ly, rlen, rspan; } RunRec;
 typedef struct { uint16_t o, p, dels, ins; } ChangeRec;
 typedef struct { int16_t a, b; } Pair16;
 typedef struct { uint32_t kc, prev; } MyersNode;
+#ifndef SCAN_BATCH
+#define SCAN_BATCH 8
+#endif
+typedef struct {
+  uint32_t off[SCAN_BATCH];
+  uint32_t len[SCAN_BATCH];
+  uint32_t idx[SCAN_BATCH];
+  uint32_t hash[SCAN_BATCH];
+  uint32_t n;
+} ScanBatch;
 
 typedef struct {
   uint32_t  old_off[MAX_LINES + 8];
@@ -957,6 +967,21 @@ static int intern_a_avx2_cold(uint32_t off, uint32_t len, uint32_t lineIdx, cons
 }
 
 __attribute__((target("avx2,bmi,popcnt,sse4.2")))
+static int flush_scan_batch(ScanBatch *batch, const uint8_t *end) {
+  for (uint32_t i = 0; i < batch->n; i++) {
+    _mm_prefetch((const char *)&ht_arr[batch->hash[i] & HT_MASK], _MM_HINT_T0);
+  }
+  for (uint32_t i = 0; i < batch->n; i++) {
+    int id = intern_a_hashed(
+        batch->off[i], batch->len[i], batch->hash[i], batch->idx[i], end);
+    if (__builtin_expect(id < 0, 0)) return -1;
+    arr_a[batch->idx[i]] = (uint16_t)id;
+  }
+  batch->n = 0;
+  return 0;
+}
+
+__attribute__((target("avx2,bmi,popcnt,sse4.2")))
 static inline int intern_b_avx2(uint32_t off, uint32_t len, uint32_t lineIdx, uint32_t *predA, const uint8_t *end) {
   if (__builtin_expect(len > 65535, 0)) return -1;
   const uint8_t *base = g_in_base;
@@ -1054,6 +1079,33 @@ static int64_t scan_old_avx2(uint32_t pos) {
   uint16_t s8_id[256];
   __builtin_memset(s8_len, 0, sizeof(s8_len));
   uint8_t * __restrict flA = id_fl;
+#ifdef USE_SCAN_BATCH
+  ScanBatch batch;
+  batch.n = 0;
+#define ADD_OLD_LINE(START, LEN, IDX) do { \
+  uint32_t _len = (LEN); \
+  if (_len > 8) { \
+    uint32_t _n = batch.n; \
+    batch.off[_n] = (START); \
+    batch.len[_n] = _len; \
+    batch.idx[_n] = (IDX); \
+    batch.hash[_n] = hash32_ge8(base + (START), _len); \
+    batch.n = _n + 1; \
+    if (__builtin_expect(batch.n == SCAN_BATCH, 0) && \
+        __builtin_expect(flush_scan_batch(&batch, end) < 0, 0)) return -1; \
+  } else { \
+    int _id; FAST_INTERN_A((START), _len, (IDX), _id); \
+    if (__builtin_expect(_id < 0, 0)) return -1; \
+    arr_a[(IDX)] = (uint16_t)_id; \
+  } \
+} while (0)
+#else
+#define ADD_OLD_LINE(START, LEN, IDX) do { \
+  int _id; FAST_INTERN_A((START), (LEN), (IDX), _id); \
+  if (__builtin_expect(_id < 0, 0)) return -1; \
+  arr_a[(IDX)] = (uint16_t)_id; \
+} while (0)
+#endif
 
   if (isCRLF) {
     const __m256i vN = _mm256_set1_epi8('n');
@@ -1079,9 +1131,8 @@ static int64_t scan_old_avx2(uint32_t pos) {
         uint32_t len = lineEnd - lineStart;
         if (__builtin_expect(len > 65535, 0)) return -1;
         oOff[lineIdx + 1] = lineEnd;
-        int id; FAST_INTERN_A(lineStart, len, lineIdx, id);
-        if (__builtin_expect(id < 0, 0)) return -1;
-        aA[lineIdx++] = (uint16_t)id;
+        ADD_OLD_LINE(lineStart, len, lineIdx);
+        lineIdx++;
         lineStart = lineEnd;
       }
       p += 64;
@@ -1108,9 +1159,8 @@ static int64_t scan_old_avx2(uint32_t pos) {
         uint32_t len = lineEnd - lineStart;
         if (__builtin_expect(len > 65535, 0)) return -1;
         oOff[lineIdx + 1] = lineEnd;
-        int id; FAST_INTERN_A(lineStart, len, lineIdx, id);
-        if (__builtin_expect(id < 0, 0)) return -1;
-        aA[lineIdx++] = (uint16_t)id;
+        ADD_OLD_LINE(lineStart, len, lineIdx);
+        lineIdx++;
         lineStart = lineEnd;
       }
       p += 64;
@@ -1118,6 +1168,10 @@ static int64_t scan_old_avx2(uint32_t pos) {
   }
 
 tail_a_avx2:
+#ifdef USE_SCAN_BATCH
+  if (__builtin_expect(batch.n != 0, 0) &&
+      __builtin_expect(flush_scan_batch(&batch, end) < 0, 0)) return -1;
+#endif
   while (p < end) {
     uint8_t ch = *p;
     if (ch == '"') {
@@ -1152,6 +1206,7 @@ tail_a_avx2:
   }
   return -1;
 }
+#undef ADD_OLD_LINE
 
 __attribute__((target("avx2,bmi,popcnt,sse4.2")))
 static int64_t scan_new_avx2(uint32_t pos, uint32_t oldN) {
