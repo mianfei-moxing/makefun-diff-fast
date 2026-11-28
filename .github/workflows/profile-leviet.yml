@@ -18,7 +18,7 @@ jobs:
       - name: Install Zig
         run: |
           python3 -m pip install --user ziglang==0.14.1
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          python3 -m ziglang version
       - name: Fetch competition kit
         run: |
           mkdir -p /tmp/kit
@@ -26,8 +26,7 @@ jobs:
           curl -fsSL "https://make.fun/c/diff-speed-01-run-20261126/kit" | tar xz
       - name: Build profiled native entry
         run: |
-          zig version
-          zig cc \
+          python3 -m ziglang cc \
             -target x86_64-linux-gnu \
             -Os -mavx2 -msse4.2 -mcrc32 -std=c11 \
             -fPIC -shared -nostdlib -ffreestanding -fno-builtin \
