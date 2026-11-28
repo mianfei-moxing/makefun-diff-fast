@@ -53,6 +53,21 @@ jobs:
                 }
               }
             ' /tmp/gen-output/reference/expected.json "$n"
+            for native in leviet-os.node leviet-o3.node; do
+              rm -f /output/answers.json
+              MAKEFUN_NATIVE="./$native" node bench/main.ts
+              node -e '
+                const fs = require("node:fs");
+                const answers = JSON.parse(fs.readFileSync("/output/answers.json", "utf8"));
+                const expected = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+                if (answers.length !== expected.cases.length) throw new Error("answer count");
+                for (let i = 0; i < answers.length; i++) {
+                  if (answers[i] !== expected.cases[i].output) {
+                    throw new Error(`seed ${process.argv[2]} case ${i} differs`);
+                  }
+                }
+              ' /tmp/gen-output/reference/expected.json "$n"
+            done
             echo "seed $n: ok"
           done
       - name: Compare practice CPU
@@ -68,6 +83,10 @@ jobs:
           node /tmp/leviet/main.ts
           sha256sum /output/answers.json
           cmp /output/answers.json /tmp/os-answers.json
+          rm -f /output/answers.json
+          MAKEFUN_NATIVE=../leviet-os.node node bench/cjs/main.ts
+          sha256sum /output/answers.json
+          cmp /output/answers.json /tmp/os-answers.json
           python3 - <<'PY'
           import os
           import resource
@@ -78,10 +97,19 @@ jobs:
               ("mmap_os", f"{os.environ['GITHUB_WORKSPACE']}/bench/main.ts", {
                   "MAKEFUN_NATIVE": "./os.node",
               }),
-              ("leviet", "/tmp/leviet/main.ts", {}),
+              ("leviet_gcc", "/tmp/leviet/main.ts", {}),
+              ("leviet_zig_os", f"{os.environ['GITHUB_WORKSPACE']}/bench/main.ts", {
+                  "MAKEFUN_NATIVE": "./leviet-os.node",
+              }),
+              ("leviet_zig_os_cjs", f"{os.environ['GITHUB_WORKSPACE']}/bench/cjs/main.ts", {
+                  "MAKEFUN_NATIVE": "../leviet-os.node",
+              }),
+              ("leviet_zig_o3", f"{os.environ['GITHUB_WORKSPACE']}/bench/main.ts", {
+                  "MAKEFUN_NATIVE": "./leviet-o3.node",
+              }),
           ]
           values = {name: [] for name, _, _ in entries}
-          for round_index in range(40):
+          for round_index in range(60):
               order = entries[round_index % len(entries):] + entries[:round_index % len(entries)]
               for name, entry, extra_env in order:
                   try:
@@ -107,7 +135,7 @@ jobs:
 
           for name, _, _ in entries:
               ordered = sorted(values[name])
-              trimmed = ordered[6:-6]
+              trimmed = ordered[10:-10]
               print(
                   name,
                   "median_us",
