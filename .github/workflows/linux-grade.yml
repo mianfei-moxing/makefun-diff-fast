@@ -52,7 +52,8 @@ jobs:
         run: |
           set -euo pipefail
           export KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
-          git show origin/final-leviet:d.node > /tmp/reference.node
+          git fetch --no-tags origin b308cec1c211b3d0eaa49930db0c769bbe803a8a
+          git show b308cec1c211b3d0eaa49930db0c769bbe803a8a:d.node > /tmp/reference.node
           node validate-native.mjs /tmp/reference.node d.node 100
       - name: Validate 100 fresh generated seeds
         run: |
@@ -102,9 +103,13 @@ jobs:
       - name: Compare candidate and public leaders
         run: |
           set -euo pipefail
-          git show origin/final-leviet:d.node > /tmp/reference.node
-          git show origin/profile-leviet:bench-bumz.node > /tmp/bench-bumz.node
-          git show origin/profile-leviet:bench-adhitya.node > /tmp/bench-adhitya.node
+          git fetch --no-tags \
+            origin \
+            b308cec1c211b3d0eaa49930db0c769bbe803a8a \
+            0aff2d1e72409b1c5bd19a8a631efd6dccd89747
+          git show b308cec1c211b3d0eaa49930db0c769bbe803a8a:d.node > /tmp/reference.node
+          git show 0aff2d1e72409b1c5bd19a8a631efd6dccd89747:bench-bumz.node > /tmp/bench-bumz.node
+          git show 0aff2d1e72409b1c5bd19a8a631efd6dccd89747:bench-adhitya.node > /tmp/bench-adhitya.node
           KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
           cp "$KIT_DIR/practice/input/cases.json" /input/cases.json
           python3 - <<'PY'
