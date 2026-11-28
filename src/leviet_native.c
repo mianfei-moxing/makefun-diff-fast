@@ -140,6 +140,7 @@ static void pu64(uint64_t v) {
   sys_write_all(2, (const uint8_t *)r, (size_t)n);
 }
 static uint64_t t_mmap, t_scanA, t_scanB, t_lis, t_gaps, t_emit;
+static uint64_t p_hashes, p_probes;
 #endif
 
 __attribute__((unused))
@@ -850,9 +851,24 @@ static inline uint32_t hash32_ge8(const uint8_t *p, uint32_t len) {
   __builtin_memcpy(&v0, p, 8);
   __builtin_memcpy(&v1, p + len - 8, 8);
   __builtin_memcpy(&vm, p + (len >> 1) - 4, 8);
+#ifdef USE_MULHASH
+  uint64_t h = v0 ^ (v1 * 0x9e3779b97f4a7c15ULL)
+                  ^ ((vm ^ len) * 0xc2b2ae3d27d4eb4fULL);
+  h ^= h >> 30;
+  h *= 0xbf58476d1ce4e5b9ULL;
+  h ^= h >> 27;
+#ifdef ENABLE_PROF
+  p_hashes++;
+#endif
+  return (uint32_t)h;
+#else
   uint64_t h = _mm_crc32_u64(len, v0);
   h = _mm_crc32_u64(h, v1);
+#ifdef ENABLE_PROF
+  p_hashes++;
+#endif
   return (uint32_t)_mm_crc32_u64(h, vm);
+#endif
 }
 
 __attribute__((target("avx2,bmi,popcnt,sse4.2")))
@@ -885,6 +901,9 @@ static inline int intern_a_hashed(uint32_t off, uint32_t len, uint32_t h, uint32
   uint32_t *ht = ht_arr;
 
   for (;;) {
+#ifdef ENABLE_PROF
+    p_probes++;
+#endif
     uint32_t e = ht[slot];
     if (__builtin_expect(e == 0, 1)) {
       uint32_t id = g_next_id;
@@ -924,6 +943,9 @@ static inline int intern_b_avx2(uint32_t off, uint32_t len, uint32_t lineIdx, ui
   uint32_t *ht = ht_arr;
 
   for (;;) {
+#ifdef ENABLE_PROF
+    p_probes++;
+#endif
     uint32_t e = ht[slot];
     if (e == 0) {
       uint32_t id = g_next_id;
@@ -1739,6 +1761,8 @@ static void init_entry(int argc, char **argv, char **envp) {
   pstr(" lis="); pu64(t_lis/1000);
   pstr(" gaps="); pu64(t_gaps/1000);
   pstr(" emit="); pu64(t_emit/1000);
+  pstr(" hashes="); pu64(p_hashes);
+  pstr(" probes="); pu64(p_probes);
   pstr("\n");
 #endif
   if (ok == 0) sys_exit_group(0);

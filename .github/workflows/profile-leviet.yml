@@ -27,11 +27,8 @@ jobs:
       - name: Build profiled native entry
         run: |
           variants=(
-            "os|-Os|"
             "o2|-O2|"
-            "o3|-O3|"
-            "ht17|-O2|-DHT_BITS=17"
-            "ht18|-O2|-DHT_BITS=18"
+            "mul|-O2|-DUSE_MULHASH"
           )
           for variant in "${variants[@]}"; do
             IFS='|' read -r name opt extra <<< "$variant"
@@ -67,7 +64,7 @@ jobs:
           import statistics
           import subprocess
 
-          variants = ["os", "o2", "o3", "ht17", "ht18"]
+          variants = ["o2", "mul"]
           expected = "2009ac33d9bac5da22f5d97d0e39318ccd8efba1b2f37b4b6c18fa73f8120bb6"
 
           for name in variants:
@@ -80,7 +77,7 @@ jobs:
                       capture_output=True,
                       text=True,
                   )
-                  match = re.search(r"V92_PROF\(us\): total=(\d+) .* scanA=(\d+) scanB=(\d+) lis=(\d+) gaps=(\d+) emit=(\d+)", run.stderr)
+                  match = re.search(r"V92_PROF\(us\): total=(\d+) .* scanA=(\d+) scanB=(\d+) lis=(\d+) gaps=(\d+) emit=(\d+).* hashes=(\d+) probes=(\d+)", run.stderr)
                   if not match:
                       raise RuntimeError(run.stderr)
                   profile.append([int(value) for value in match.groups()])
@@ -89,10 +86,10 @@ jobs:
               ).split()[0]
               if digest != expected:
                   raise RuntimeError(f"{name}: {digest}")
-              print(name, "profile_median", [round(statistics.median(row[i] for row in profile), 1) for i in range(6)])
+              print(name, "profile_median", [round(statistics.median(row[i] for row in profile), 1) for i in range(8)])
 
           values = {name: [] for name in variants}
-          for round_index in range(80):
+          for round_index in range(160):
               order = variants[round_index % len(variants):] + variants[:round_index % len(variants)]
               for name in order:
                   subprocess.run(["rm", "-f", "/output/answers.json"], check=True)
@@ -116,6 +113,6 @@ jobs:
                   "cpu_median_us",
                   round(statistics.median(ordered), 1),
                   "trimmed_mean_us",
-                  round(statistics.mean(ordered[16:-16]), 1),
+                  round(statistics.mean(ordered[32:-32]), 1),
               )
           PY
