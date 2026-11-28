@@ -33,6 +33,7 @@ jobs:
           KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
           sudo mkdir -p /input /output
           sudo cp "$KIT_DIR/practice/input/cases.json" /input/cases.json
+          sudo chown "$(id -u):$(id -g)" /output
           for round in $(seq 1 12); do
             sudo rm -f /output/answers.json
             /usr/bin/time -f "cpu $round user=%U system=%S wall=%e" node "$GITHUB_WORKSPACE/main.ts"
