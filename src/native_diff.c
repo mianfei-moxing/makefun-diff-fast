@@ -1182,7 +1182,7 @@ static int run_linux_files(void) {
     return 0;
   }
   const uint8_t *input = (const uint8_t *)sys_mmap(
-      (void *)0, (size_t)inputLen, 1, 2 | 0x8000, (int)inFd, 0);
+      (void *)0, (size_t)inputLen, 1, 2, (int)inFd, 0);
   sys_close((int)inFd);
   if ((uintptr_t)input >= (uintptr_t)-4095) {
     sys_close((int)outFd);
