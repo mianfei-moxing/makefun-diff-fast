@@ -36,11 +36,15 @@ static inline int eq_prefix(const char *a, const char *b, size_t n) {
 #define SYS_close      3
 #define SYS_fstat      5
 #define SYS_mmap       9
+#define SYS_madvise    28
+#define SYS_ftruncate  77
 #define SYS_exit_group 231
 #define SYS_openat     257
+#define SYS_fallocate  285
 
 #define AT_FDCWD        (-100)
 #define O_RDONLY        0
+#define O_RDWR          2
 #define O_WRONLY        1
 #define O_CREAT         64
 #define O_TRUNC         512
@@ -50,6 +54,11 @@ static inline int eq_prefix(const char *a, const char *b, size_t n) {
 #define MAP_PRIVATE     2
 #define MAP_ANONYMOUS   0x20
 #define MAP_POPULATE    0x8000
+#define MADV_SEQUENTIAL 2
+#define MADV_WILLNEED   3
+#define MADV_HUGEPAGE   14
+#define MADV_POPULATE_READ 22
+#define FALLOC_FL_KEEP_SIZE 1
 
 static inline long sc1(long n, long a1) {
   long r;
@@ -83,6 +92,10 @@ static inline long sc6(long n, long a1, long a2, long a3, long a4, long a5, long
 
 static inline void sys_exit_group(int code) { sc1(SYS_exit_group, code); __builtin_unreachable(); }
 static inline long sys_openat(const char *path, int flags, int mode) { return sc4(SYS_openat, AT_FDCWD, (long)path, flags, mode); }
+static inline long sys_ftruncate(long fd, uint64_t len) { return sc2(SYS_ftruncate, fd, (long)len); }
+static inline long sys_fallocate(long fd, long mode, uint64_t offset, uint64_t len) {
+  return sc4(SYS_fallocate, fd, mode, (long)offset, (long)len);
+}
 static inline long sys_write_all(long fd, const uint8_t *buf, size_t n) {
   size_t off = 0;
   while (off < n) {
@@ -103,7 +116,11 @@ static inline long sys_fstat_size(long fd, uint64_t *size_out) {
   return 0;
 }
 static inline const uint8_t *sys_mmap_ro(long fd, size_t len) {
-#ifndef USE_MAP_SHARED
+#if defined(USE_INPUT_LAZY) && defined(USE_MAP_SHARED)
+  long r = sc6(SYS_mmap, 0, (long)len, PROT_READ, MAP_SHARED, fd, 0);
+#elif defined(USE_INPUT_LAZY)
+  long r = sc6(SYS_mmap, 0, (long)len, PROT_READ, MAP_PRIVATE, fd, 0);
+#elif !defined(USE_MAP_SHARED)
   long r = sc6(SYS_mmap, 0, (long)len, PROT_READ, MAP_PRIVATE | MAP_POPULATE, fd, 0);
 #else
   long r = sc6(SYS_mmap, 0, (long)len, PROT_READ, MAP_SHARED | MAP_POPULATE, fd, 0);
@@ -114,14 +131,30 @@ static inline const uint8_t *sys_mmap_ro(long fd, size_t len) {
     r = sc6(SYS_mmap, 0, (long)len, PROT_READ, MAP_PRIVATE, fd, 0);
     if (r < 0 && r >= -4095) return NULL;
   }
+#ifdef USE_INPUT_WILLNEED
+  sc3(SYS_madvise, r, (long)len, MADV_WILLNEED);
+#endif
+#ifdef USE_INPUT_SEQUENTIAL
+  sc3(SYS_madvise, r, (long)len, MADV_SEQUENTIAL);
+#endif
+#ifdef USE_INPUT_POPULATE_READ
+  sc3(SYS_madvise, r, (long)len, MADV_POPULATE_READ);
+#endif
   return (const uint8_t *)r;
 }
 static inline void *sys_mmap_anon_pop(size_t len) {
+#ifdef USE_WORK_LAZY
+  long r = sc6(SYS_mmap, 0, (long)len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+#else
   long r = sc6(SYS_mmap, 0, (long)len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
+#endif
   if (r < 0 && r >= -4095) {
     r = sc6(SYS_mmap, 0, (long)len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (r < 0 && r >= -4095) return NULL;
   }
+#ifdef USE_WORK_HUGEPAGE
+  sc3(SYS_madvise, r, (long)len, MADV_HUGEPAGE);
+#endif
   return (void *)r;
 }
 
@@ -140,6 +173,7 @@ static void pu64(uint64_t v) {
   sys_write_all(2, (const uint8_t *)r, (size_t)n);
 }
 static uint64_t t_mmap, t_scanA, t_scanB, t_lis, t_gaps, t_emit;
+static uint64_t p_hashes, p_probes;
 #endif
 
 __attribute__((unused))
@@ -159,7 +193,9 @@ static int has_avx2_fast(void) {
 #define MAX_LINES       42000
 #define MAX_UNIQ        34000
 #define MAX_IDS         46000
+#ifndef HT_BITS
 #define HT_BITS         16
+#endif
 #define HT_SIZE         (1u << HT_BITS)
 #define HT_MASK         (HT_SIZE - 1u)
 #define MAX_RUNS        4096
@@ -178,6 +214,16 @@ typedef struct { uint16_t lx, ly, rlen, rspan; } RunRec;
 typedef struct { uint16_t o, p, dels, ins; } ChangeRec;
 typedef struct { int16_t a, b; } Pair16;
 typedef struct { uint32_t kc, prev; } MyersNode;
+#ifndef SCAN_BATCH
+#define SCAN_BATCH 8
+#endif
+typedef struct {
+  uint32_t off[SCAN_BATCH];
+  uint32_t len[SCAN_BATCH];
+  uint32_t idx[SCAN_BATCH];
+  uint32_t hash[SCAN_BATCH];
+  uint32_t n;
+} ScanBatch;
 
 typedef struct {
   uint32_t  old_off[MAX_LINES + 8];
@@ -234,6 +280,11 @@ static uint32_t       g_chg_cnt, g_cur_o, g_cur_p, g_tot_del, g_tot_ins;
 static int            g_err;
 static int            g_is_crlf;
 static int            g_ht_dirty;
+#ifdef USE_OUTPUT_MMAP
+static uint8_t       *g_out_map;
+static uint32_t       g_out_written;
+static uint8_t       *out_buf;
+#endif
 
 #define old_off (W->old_off)
 #define new_off (W->new_off)
@@ -243,7 +294,9 @@ static int            g_ht_dirty;
 #define id_fl   (W->u.w.id_fl)
 #define id_pos  (W->u.w.id_pos)
 #define ht_arr  (W->u.w.p.scan.ht)
+#ifndef USE_OUTPUT_MMAP
 #define out_buf (W->u.out_buf)
+#endif
 
 static const char DIGITS200[200] =
   "0001020304050607080910111213141516171819"
@@ -266,15 +319,25 @@ static void zero_ht_avx2(void) {
 
 // ===================== Output Buffer (800 KiB Overlaid -> 1 SYS_write per case!) =====================
 static inline void out_flush(void) {
+#ifdef USE_OUTPUT_MMAP
+  g_out_written += g_out_pos;
+  g_out_pos = 0;
+#else
   if (g_out_pos > 0) {
     if (sys_write_all(g_out_fd, out_buf, g_out_pos) < 0) g_err = 1;
     g_out_pos = 0;
   }
+#endif
 }
 static inline void out_ensure(uint32_t need) {
+#ifndef USE_OUTPUT_MMAP
   if (__builtin_expect(g_out_pos + need > OUT_CAP, 0)) out_flush();
+#else
+  (void)need;
+#endif
 }
 static inline void out_bytes(const void *src, uint32_t len) {
+#ifndef USE_OUTPUT_MMAP
   if (__builtin_expect(g_out_pos + len > OUT_CAP, 0)) {
     out_flush();
     if (len > OUT_CAP) {
@@ -282,6 +345,7 @@ static inline void out_bytes(const void *src, uint32_t len) {
       return;
     }
   }
+#endif
   uint8_t *dst = out_buf + g_out_pos;
   const uint8_t *s = (const uint8_t *)src;
   for (uint32_t i = 0; i < len; i++) dst[i] = s[i];
@@ -641,6 +705,7 @@ static void emit_range_avx2(uint8_t op, const uint32_t *offs, uint32_t s, uint32
   for (uint32_t i = s; i < e; i++) {
     uint32_t o1 = offs[i + 1], len = o1 - o0;
     const uint8_t *src = base + o0;
+#ifndef USE_OUTPUT_MMAP
     if (__builtin_expect(pos + len + 128 > OUT_CAP, 0)) {
       g_out_pos = pos; out_flush(); pos = 0;
       if (__builtin_expect(len + 128 > OUT_CAP, 0)) {
@@ -650,9 +715,17 @@ static void emit_range_avx2(uint8_t op, const uint32_t *offs, uint32_t s, uint32
         continue;
       }
     }
+#endif
     ob[pos++] = op;
+#ifdef USE_EMIT16
+    if (__builtin_expect(len <= 16 && (safe128 || src + 16 <= end), 1)) {
+      _mm_storeu_si128((__m128i *)(ob + pos), _mm_loadu_si128((const __m128i *)src));
+    } else if (__builtin_expect(len <= 32 && (safe128 || src + 32 <= end), 1)) {
+      _mm256_storeu_si256((__m256i *)(ob + pos), _mm256_loadu_si256((const __m256i *)src));
+#else
     if (__builtin_expect(len <= 32 && (safe128 || src + 32 <= end), 1)) {
       _mm256_storeu_si256((__m256i *)(ob + pos), _mm256_loadu_si256((const __m256i *)src));
+#endif
     } else if (__builtin_expect(len <= 64 && (safe128 || src + 64 <= end), 1)) {
       _mm256_storeu_si256((__m256i *)(ob + pos),      _mm256_loadu_si256((const __m256i *)src));
       _mm256_storeu_si256((__m256i *)(ob + pos + 32), _mm256_loadu_si256((const __m256i *)(src + 32)));
@@ -699,6 +772,7 @@ static void emit_range_sse2(uint8_t op, const uint32_t *offs, uint32_t s, uint32
   for (uint32_t i = s; i < e; i++) {
     uint32_t o1 = offs[i + 1], len = o1 - o0;
     const uint8_t *src = base + o0;
+#ifndef USE_OUTPUT_MMAP
     if (pos + len + 80 > OUT_CAP) {
       g_out_pos = pos; out_flush(); pos = 0;
       if (len + 80 > OUT_CAP) {
@@ -708,6 +782,7 @@ static void emit_range_sse2(uint8_t op, const uint32_t *offs, uint32_t s, uint32
         continue;
       }
     }
+#endif
     ob[pos++] = op;
     if (len <= 64 && src + 64 <= end) {
       _mm_storeu_si128((__m128i *)(ob + pos), _mm_loadu_si128((const __m128i *)src));
@@ -738,6 +813,9 @@ static void emit_range_sse2(uint8_t op, const uint32_t *offs, uint32_t s, uint32
 }
 
 static void emit_patch(uint32_t oldN, uint32_t newM, int isFirst, int isLast, int useAvx2) {
+#ifdef USE_OUTPUT_MMAP
+  out_buf = g_out_map + g_out_written;
+#endif
   g_out_pos = 0;
   out_buf[g_out_pos++] = isFirst ? '[' : ',';
   out_buf[g_out_pos++] = '"';
@@ -848,9 +926,47 @@ static inline uint32_t hash32_ge8(const uint8_t *p, uint32_t len) {
   __builtin_memcpy(&v0, p, 8);
   __builtin_memcpy(&v1, p + len - 8, 8);
   __builtin_memcpy(&vm, p + (len >> 1) - 4, 8);
+#ifdef USE_MULHASH_FAST
+  uint64_t h = (v0 ^ ((v1 << 21) | (v1 >> 43))
+                   ^ ((vm << 42) | (vm >> 22)) ^ len)
+             * 0x9e3779b97f4a7c15ULL;
+#ifdef ENABLE_PROF
+  p_hashes++;
+#endif
+  return (uint32_t)(h ^ (h >> 32));
+#elif defined(USE_MULHASH)
+  uint64_t h = v0 ^ (v1 * 0x9e3779b97f4a7c15ULL)
+                  ^ ((vm ^ len) * 0xc2b2ae3d27d4eb4fULL);
+  h ^= h >> 30;
+  h *= 0xbf58476d1ce4e5b9ULL;
+  h ^= h >> 27;
+#ifdef ENABLE_PROF
+  p_hashes++;
+#endif
+  return (uint32_t)h;
+#elif defined(USE_CRC_XOR)
+  uint32_t h0 = (uint32_t)_mm_crc32_u64(len, v0);
+  uint32_t h1 = (uint32_t)_mm_crc32_u64(len, v1);
+  uint32_t h2 = (uint32_t)_mm_crc32_u64(len, vm);
+#ifdef ENABLE_PROF
+  p_hashes++;
+#endif
+  return h0 ^ ((h1 << 11) | (h1 >> 21)) ^ ((h2 << 22) | (h2 >> 10));
+#elif defined(USE_CRC2)
+  uint64_t mixed = v1 + ((vm << 32) | (vm >> 32));
+  uint64_t h = _mm_crc32_u64(len, v0);
+#ifdef ENABLE_PROF
+  p_hashes++;
+#endif
+  return (uint32_t)_mm_crc32_u64(h, mixed);
+#else
   uint64_t h = _mm_crc32_u64(len, v0);
   h = _mm_crc32_u64(h, v1);
+#ifdef ENABLE_PROF
+  p_hashes++;
+#endif
   return (uint32_t)_mm_crc32_u64(h, vm);
+#endif
 }
 
 __attribute__((target("avx2,bmi,popcnt,sse4.2")))
@@ -883,6 +999,9 @@ static inline int intern_a_hashed(uint32_t off, uint32_t len, uint32_t h, uint32
   uint32_t *ht = ht_arr;
 
   for (;;) {
+#ifdef ENABLE_PROF
+    p_probes++;
+#endif
     uint32_t e = ht[slot];
     if (__builtin_expect(e == 0, 1)) {
       uint32_t id = g_next_id;
@@ -913,6 +1032,21 @@ static int intern_a_avx2_cold(uint32_t off, uint32_t len, uint32_t lineIdx, cons
 }
 
 __attribute__((target("avx2,bmi,popcnt,sse4.2")))
+static int flush_scan_batch(ScanBatch *batch, const uint8_t *end) {
+  for (uint32_t i = 0; i < batch->n; i++) {
+    _mm_prefetch((const char *)&ht_arr[batch->hash[i] & HT_MASK], _MM_HINT_T0);
+  }
+  for (uint32_t i = 0; i < batch->n; i++) {
+    int id = intern_a_hashed(
+        batch->off[i], batch->len[i], batch->hash[i], batch->idx[i], end);
+    if (__builtin_expect(id < 0, 0)) return -1;
+    arr_a[batch->idx[i]] = (uint16_t)id;
+  }
+  batch->n = 0;
+  return 0;
+}
+
+__attribute__((target("avx2,bmi,popcnt,sse4.2")))
 static inline int intern_b_avx2(uint32_t off, uint32_t len, uint32_t lineIdx, uint32_t *predA, const uint8_t *end) {
   if (__builtin_expect(len > 65535, 0)) return -1;
   const uint8_t *base = g_in_base;
@@ -922,6 +1056,9 @@ static inline int intern_b_avx2(uint32_t off, uint32_t len, uint32_t lineIdx, ui
   uint32_t *ht = ht_arr;
 
   for (;;) {
+#ifdef ENABLE_PROF
+    p_probes++;
+#endif
     uint32_t e = ht[slot];
     if (e == 0) {
       uint32_t id = g_next_id;
@@ -1007,6 +1144,33 @@ static int64_t scan_old_avx2(uint32_t pos) {
   uint16_t s8_id[256];
   __builtin_memset(s8_len, 0, sizeof(s8_len));
   uint8_t * __restrict flA = id_fl;
+#ifdef USE_SCAN_BATCH
+  ScanBatch batch;
+  batch.n = 0;
+#define ADD_OLD_LINE(START, LEN, IDX) do { \
+  uint32_t _alen = (LEN); \
+  if (_alen > 8) { \
+    uint32_t _n = batch.n; \
+    batch.off[_n] = (START); \
+    batch.len[_n] = _alen; \
+    batch.idx[_n] = (IDX); \
+    batch.hash[_n] = hash32_ge8(base + (START), _alen); \
+    batch.n = _n + 1; \
+    if (__builtin_expect(batch.n == SCAN_BATCH, 0) && \
+        __builtin_expect(flush_scan_batch(&batch, end) < 0, 0)) return -1; \
+  } else { \
+    int _res; FAST_INTERN_A((START), _alen, (IDX), _res); \
+    if (__builtin_expect(_res < 0, 0)) return -1; \
+    arr_a[(IDX)] = (uint16_t)_res; \
+  } \
+} while (0)
+#else
+#define ADD_OLD_LINE(START, LEN, IDX) do { \
+  int _res; FAST_INTERN_A((START), (LEN), (IDX), _res); \
+  if (__builtin_expect(_res < 0, 0)) return -1; \
+  arr_a[(IDX)] = (uint16_t)_res; \
+} while (0)
+#endif
 
   if (isCRLF) {
     const __m256i vN = _mm256_set1_epi8('n');
@@ -1032,9 +1196,8 @@ static int64_t scan_old_avx2(uint32_t pos) {
         uint32_t len = lineEnd - lineStart;
         if (__builtin_expect(len > 65535, 0)) return -1;
         oOff[lineIdx + 1] = lineEnd;
-        int id; FAST_INTERN_A(lineStart, len, lineIdx, id);
-        if (__builtin_expect(id < 0, 0)) return -1;
-        aA[lineIdx++] = (uint16_t)id;
+        ADD_OLD_LINE(lineStart, len, lineIdx);
+        lineIdx++;
         lineStart = lineEnd;
       }
       p += 64;
@@ -1061,9 +1224,8 @@ static int64_t scan_old_avx2(uint32_t pos) {
         uint32_t len = lineEnd - lineStart;
         if (__builtin_expect(len > 65535, 0)) return -1;
         oOff[lineIdx + 1] = lineEnd;
-        int id; FAST_INTERN_A(lineStart, len, lineIdx, id);
-        if (__builtin_expect(id < 0, 0)) return -1;
-        aA[lineIdx++] = (uint16_t)id;
+        ADD_OLD_LINE(lineStart, len, lineIdx);
+        lineIdx++;
         lineStart = lineEnd;
       }
       p += 64;
@@ -1071,6 +1233,10 @@ static int64_t scan_old_avx2(uint32_t pos) {
   }
 
 tail_a_avx2:
+#ifdef USE_SCAN_BATCH
+  if (__builtin_expect(batch.n != 0, 0) &&
+      __builtin_expect(flush_scan_batch(&batch, end) < 0, 0)) return -1;
+#endif
   while (p < end) {
     uint8_t ch = *p;
     if (ch == '"') {
@@ -1105,6 +1271,7 @@ tail_a_avx2:
   }
   return -1;
 }
+#undef ADD_OLD_LINE
 
 __attribute__((target("avx2,bmi,popcnt,sse4.2")))
 static int64_t scan_new_avx2(uint32_t pos, uint32_t oldN) {
@@ -1710,8 +1877,22 @@ static void init_entry(int argc, char **argv, char **envp) {
   if (!W) return;
 #endif
 
+#ifdef USE_OUTPUT_MMAP
+  long outFd = sys_openat(outPathPtr, O_RDWR | O_CREAT | O_TRUNC, 0644);
+#else
   long outFd = sys_openat(outPathPtr, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+#endif
   if (outFd < 0) return;
+#ifdef USE_OUTPUT_FALLOCATE
+  sys_fallocate(outFd, FALLOC_FL_KEEP_SIZE, 0, fsz);
+#endif
+#ifdef USE_OUTPUT_MMAP
+  uint64_t outCap = fsz * 2 + 4096;
+  if (sys_ftruncate(outFd, outCap) < 0) { sys_close(outFd); return; }
+  long outMap = sc6(SYS_mmap, 0, (long)outCap, PROT_READ | PROT_WRITE, MAP_SHARED, outFd, 0);
+  if (outMap < 0 && outMap >= -4095) { sys_close(outFd); return; }
+  g_out_map = (uint8_t *)outMap;
+#endif
 #ifdef ENABLE_PROF
   t_mmap = now_ns() - _tStart;
 #endif
@@ -1727,6 +1908,9 @@ static void init_entry(int argc, char **argv, char **envp) {
     has_avx2_fast();
 #endif
   int ok = run_all_cases(useAvx2);
+#ifdef USE_OUTPUT_MMAP
+  if (ok == 0 && sys_ftruncate(outFd, g_out_written) < 0) ok = -1;
+#endif
   sys_close(outFd);
 #ifdef ENABLE_PROF
   uint64_t _tEnd = now_ns();
@@ -1737,6 +1921,8 @@ static void init_entry(int argc, char **argv, char **envp) {
   pstr(" lis="); pu64(t_lis/1000);
   pstr(" gaps="); pu64(t_gaps/1000);
   pstr(" emit="); pu64(t_emit/1000);
+  pstr(" hashes="); pu64(p_hashes);
+  pstr(" probes="); pu64(p_probes);
   pstr("\n");
 #endif
   if (ok == 0) sys_exit_group(0);

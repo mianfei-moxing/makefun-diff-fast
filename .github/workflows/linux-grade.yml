@@ -6,6 +6,7 @@ on:
     branches:
       - master
       - final-cjs
+      - final-opt
 
 jobs:
   grade:
@@ -18,16 +19,41 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22.23.4"
+      - name: Install Zig
+        run: |
+          python3 -m pip install --user ziglang==0.14.1
+          python3 -m ziglang version
       - name: Fetch competition kit
         run: |
           mkdir -p /tmp/kit
           cd /tmp/kit
           curl -fsSL "https://make.fun/c/diff-speed-01-run-20261126/kit" | tar xz
+      - name: Build final candidate
+        run: |
+          python3 -m ziglang cc \
+            -target x86_64-linux-gnu \
+            -O2 -flto -mavx2 -msse4.2 -mcrc32 -std=c11 \
+            -fPIC -shared -nostdlib -ffreestanding -fno-builtin \
+            -fno-stack-protector -fno-plt -fno-asynchronous-unwind-tables \
+            -fno-ident -fvisibility=hidden -w \
+            -Wno-unknown-attributes -Wno-unused-label \
+            -Wl,--gc-sections,-z,now,-s -DOUT_CAP=524544 \
+            -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED \
+            -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE \
+            src/leviet_native.c -o d.node
+          sha256sum d.node
+          ls -lh d.node
       - name: Grade the exact final entry
         run: |
           KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
           cd "$KIT_DIR"
           node cli/makefun.mjs grade-local --kit . --bot "$GITHUB_WORKSPACE" --driver process
+      - name: Validate 100 fresh generated seeds against submitted binary
+        run: |
+          set -euo pipefail
+          export KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
+          git show final-leviet:d.node > /tmp/reference.node
+          node validate-native.mjs /tmp/reference.node d.node 100
       - name: Validate 100 fresh generated seeds
         run: |
           set -euo pipefail
@@ -73,3 +99,72 @@ jobs:
               throw new Error("solve.js ESM output differs");
             }
           '
+      - name: Compare candidate and public leaders
+        run: |
+          set -euo pipefail
+          git show final-leviet:d.node > /tmp/reference.node
+          git show profile-leviet:bench-bumz.node > /tmp/bench-bumz.node
+          git show profile-leviet:bench-adhitya.node > /tmp/bench-adhitya.node
+          KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
+          cp "$KIT_DIR/practice/input/cases.json" /input/cases.json
+          python3 - <<'PY'
+          import hashlib
+          import resource
+          import statistics
+          import subprocess
+
+          candidates = {
+              "submitted": "/tmp/reference.node",
+              "final-opt": "d.node",
+              "public-5-bumz": "/tmp/bench-bumz.node",
+              "public-10-adhitya": "/tmp/bench-adhitya.node",
+          }
+          expected = "2009ac33d9bac5da22f5d97d0e39318ccd8efba1b2f37b4b6c18fa73f8120bb6"
+
+          for name, path in candidates.items():
+              subprocess.run(["rm", "-f", "/output/answers.json"], check=True)
+              subprocess.run(
+                  ["node", path],
+                  check=True,
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+              )
+              digest = hashlib.sha256(open("/output/answers.json", "rb").read()).hexdigest()
+              if digest != expected:
+                  raise RuntimeError(f"{name} produced {digest}")
+
+          values = {name: [] for name in candidates}
+          names = list(candidates)
+          for round_index in range(400):
+              order = names[round_index % len(names):] + names[:round_index % len(names)]
+              for name in order:
+                  subprocess.run(["rm", "-f", "/output/answers.json"], check=True)
+                  before = resource.getrusage(resource.RUSAGE_CHILDREN)
+                  subprocess.run(
+                      ["node", candidates[name]],
+                      check=True,
+                      stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL,
+                  )
+                  after = resource.getrusage(resource.RUSAGE_CHILDREN)
+                  values[name].append((
+                      after.ru_utime - before.ru_utime
+                      + after.ru_stime - before.ru_stime
+                  ) * 1_000_000)
+
+          for name in names:
+              ordered = sorted(values[name])
+              print(
+                  name,
+                  "cpu_median_us",
+                  round(statistics.median(ordered), 1),
+                  "trimmed_mean_us",
+                  round(statistics.mean(ordered[32:-32]), 1),
+              )
+          PY
+      - name: Upload final native module
+        uses: actions/upload-artifact@v4
+        with:
+          name: final-opt-d-node
+          path: d.node
+          if-no-files-found: error
