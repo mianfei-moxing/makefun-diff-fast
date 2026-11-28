@@ -68,6 +68,25 @@ jobs:
                 failed=1
               fi
             done
+
+            rm -f /output/answers.json
+            if MAKEFUN_NATIVE="$GITHUB_WORKSPACE/bench/leviet-os.node" \
+              node "$GITHUB_WORKSPACE/bench/cjs/main.ts" && node -e '
+                const fs = require("node:fs");
+                const answers = JSON.parse(fs.readFileSync("/output/answers.json", "utf8"));
+                const expected = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+                if (answers.length !== expected.cases.length) throw new Error("answer count");
+                for (let i = 0; i < answers.length; i++) {
+                  if (answers[i] !== expected.cases[i].output) {
+                    throw new Error(`leviet_zig seed ${process.argv[2]} case ${i} differs`);
+                  }
+                }
+              ' /tmp/gen-output/reference/expected.json "$n"; then
+              :
+            else
+              echo "::error::leviet_zig failed on seed $n"
+              failed=1
+            fi
             echo "seed $n: ok"
           done
           if ((failed)); then
@@ -103,7 +122,8 @@ jobs:
               ("mmap_os_cjs", f"{os.environ['GITHUB_WORKSPACE']}/bench/cjs/main.ts", {
                   "MAKEFUN_NATIVE": f"{os.environ['GITHUB_WORKSPACE']}/bench/os.node",
               }),
-              ("leviet_cjs", "/tmp/leviet/main.ts", {}),
+              ("leviet_gcc_cjs", "/tmp/leviet/main.ts", {}),
+              ("leviet_zig_cjs", f"{os.environ['GITHUB_WORKSPACE']}/bench/leviet-zig/main.cjs", {}),
               ("adhitya_native", "/tmp/adhitya/main.ts", {}),
               ("bumz_native", "/tmp/bumz/main.ts", {}),
           ]
