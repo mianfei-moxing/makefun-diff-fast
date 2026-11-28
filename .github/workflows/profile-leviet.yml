@@ -28,7 +28,6 @@ jobs:
         run: |
           variants=(
             "win|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE"
-            "nosep|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE -Wl,-z,noseparate-code"
             "ht17|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE -DHT_BITS=17"
             "crc2|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE -DUSE_CRC2"
           )
@@ -66,7 +65,7 @@ jobs:
           import statistics
           import subprocess
 
-          variants = ["win", "nosep", "ht17", "crc2"]
+          variants = ["win", "ht17", "crc2"]
           external = []
           expected = "2009ac33d9bac5da22f5d97d0e39318ccd8efba1b2f37b4b6c18fa73f8120bb6"
 
