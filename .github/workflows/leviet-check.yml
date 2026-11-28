@@ -32,7 +32,7 @@ jobs:
           KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
           sudo mkdir -p /input /output
           sudo chown "$(id -u):$(id -g)" /input /output
-          for n in $(seq 1000 1009); do
+          for n in $(seq 1000 1099); do
             seed="$(printf '%064x' "$n")"
             rm -rf /tmp/gen-input /tmp/gen-output
             mkdir -p /tmp/gen-input
