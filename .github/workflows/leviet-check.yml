@@ -34,9 +34,9 @@ jobs:
           sudo chown "$(id -u):$(id -g)" /input /output
           for n in $(seq 1000 1009); do
             seed="$(printf '%064x' "$n")"
-            printf '{"schema":"agent-fun/instance-seed/v1","seed":"%s"}\n' "$seed" > /tmp/seed.json
             rm -rf /tmp/gen-input /tmp/gen-output
             mkdir -p /tmp/gen-input
+            printf '{"schema":"agent-fun/instance-seed/v1","seed":"%s"}\n' "$seed" > /tmp/gen-input/seed.json
             MAKEFUN_INPUT_DIR=/tmp/gen-input MAKEFUN_OUTPUT_DIR=/tmp/gen-output \
               node "$KIT_DIR/program/generator/draw.ts"
             cp /tmp/gen-output/input/cases.json /input/cases.json
