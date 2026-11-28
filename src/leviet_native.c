@@ -861,6 +861,14 @@ static inline uint32_t hash32_ge8(const uint8_t *p, uint32_t len) {
   p_hashes++;
 #endif
   return (uint32_t)h;
+#elif defined(USE_CRC_XOR)
+  uint32_t h0 = (uint32_t)_mm_crc32_u64(len, v0);
+  uint32_t h1 = (uint32_t)_mm_crc32_u64(len, v1);
+  uint32_t h2 = (uint32_t)_mm_crc32_u64(len, vm);
+#ifdef ENABLE_PROF
+  p_hashes++;
+#endif
+  return h0 ^ ((h1 << 11) | (h1 >> 21)) ^ ((h2 << 22) | (h2 >> 10));
 #else
   uint64_t h = _mm_crc32_u64(len, v0);
   h = _mm_crc32_u64(h, v1);
