@@ -26,27 +26,96 @@ jobs:
           curl -fsSL "https://make.fun/c/diff-speed-01-run-20261126/kit" | tar xz
       - name: Build profiled native entry
         run: |
-          python3 -m ziglang cc \
-            -target x86_64-linux-gnu \
-            -Os -mavx2 -msse4.2 -mcrc32 -std=c11 \
-            -fPIC -shared -nostdlib -ffreestanding -fno-builtin \
-            -fno-stack-protector -fno-plt -fno-asynchronous-unwind-tables \
-            -fno-ident -fvisibility=hidden -w \
-            -Wno-unknown-attributes -Wno-unused-label \
-            -Wl,--gc-sections,-z,now,-s -DOUT_CAP=261632 -DENABLE_PROF \
-            src/leviet_native.c -o d.node
-      - name: Profile practice entry
+          variants=(
+            "os|-Os|"
+            "o2|-O2|"
+            "o3|-O3|"
+            "ht17|-O2|-DHT_BITS=17"
+            "ht18|-O2|-DHT_BITS=18"
+          )
+          for variant in "${variants[@]}"; do
+            IFS='|' read -r name opt extra <<< "$variant"
+            python3 -m ziglang cc \
+              -target x86_64-linux-gnu \
+              "$opt" -mavx2 -msse4.2 -mcrc32 -std=c11 \
+              -fPIC -shared -nostdlib -ffreestanding -fno-builtin \
+              -fno-stack-protector -fno-plt -fno-asynchronous-unwind-tables \
+              -fno-ident -fvisibility=hidden -w \
+              -Wno-unknown-attributes -Wno-unused-label \
+              -Wl,--gc-sections,-z,now,-s -DOUT_CAP=261632 $extra \
+              src/leviet_native.c -o "d-$name.node"
+            python3 -m ziglang cc \
+              -target x86_64-linux-gnu \
+              "$opt" -mavx2 -msse4.2 -mcrc32 -std=c11 \
+              -fPIC -shared -nostdlib -ffreestanding -fno-builtin \
+              -fno-stack-protector -fno-plt -fno-asynchronous-unwind-tables \
+              -fno-ident -fvisibility=hidden -w \
+              -Wno-unknown-attributes -Wno-unused-label \
+              -Wl,--gc-sections,-z,now -DOUT_CAP=261632 -DENABLE_PROF $extra \
+              src/leviet_native.c -o "p-$name.node"
+          done
+      - name: Profile and benchmark variants
         run: |
           set -euo pipefail
           KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
           sudo mkdir -p /input /output
           sudo chown "$(id -u):$(id -g)" /input /output
           cp "$KIT_DIR/practice/input/cases.json" /input/cases.json
-          for round in $(seq 1 8); do
-            rm -f /output/answers.json
-            echo "profile round $round"
-            /usr/bin/time -f "cpu user=%U system=%S wall=%e" node main.ts
-          done
-          sha256sum /output/answers.json
-          test "$(sha256sum /output/answers.json | cut -d" " -f1)" = \
-            "2009ac33d9bac5da22f5d97d0e39318ccd8efba1b2f37b4b6c18fa73f8120bb6"
+          python3 - <<'PY'
+          import re
+          import resource
+          import statistics
+          import subprocess
+
+          variants = ["os", "o2", "o3", "ht17", "ht18"]
+          expected = "2009ac33d9bac5da22f5d97d0e39318ccd8efba1b2f37b4b6c18fa73f8120bb6"
+
+          for name in variants:
+              profile = []
+              for _ in range(5):
+                  subprocess.run(["rm", "-f", "/output/answers.json"], check=True)
+                  run = subprocess.run(
+                      ["node", f"p-{name}.node"],
+                      check=True,
+                      capture_output=True,
+                      text=True,
+                  )
+                  match = re.search(r"V92_PROF\(us\): total=(\d+) .* scanA=(\d+) scanB=(\d+) lis=(\d+) gaps=(\d+) emit=(\d+)", run.stderr)
+                  if not match:
+                      raise RuntimeError(run.stderr)
+                  profile.append([int(value) for value in match.groups()])
+              digest = subprocess.check_output(
+                  ["sha256sum", "/output/answers.json"], text=True
+              ).split()[0]
+              if digest != expected:
+                  raise RuntimeError(f"{name}: {digest}")
+              print(name, "profile_median", [round(statistics.median(row[i] for row in profile), 1) for i in range(6)])
+
+          values = {name: [] for name in variants}
+          for round_index in range(80):
+              order = variants[round_index % len(variants):] + variants[:round_index % len(variants)]
+              for name in order:
+                  subprocess.run(["rm", "-f", "/output/answers.json"], check=True)
+                  before = resource.getrusage(resource.RUSAGE_CHILDREN)
+                  subprocess.run(
+                      ["node", f"d-{name}.node"],
+                      check=True,
+                      stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL,
+                  )
+                  after = resource.getrusage(resource.RUSAGE_CHILDREN)
+                  values[name].append((
+                      after.ru_utime - before.ru_utime
+                      + after.ru_stime - before.ru_stime
+                  ) * 1_000_000)
+
+          for name in variants:
+              ordered = sorted(values[name])
+              print(
+                  name,
+                  "cpu_median_us",
+                  round(statistics.median(ordered), 1),
+                  "trimmed_mean_us",
+                  round(statistics.mean(ordered[16:-16]), 1),
+              )
+          PY

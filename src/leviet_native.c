@@ -159,7 +159,9 @@ static int has_avx2_fast(void) {
 #define MAX_LINES       42000
 #define MAX_UNIQ        34000
 #define MAX_IDS         46000
+#ifndef HT_BITS
 #define HT_BITS         16
+#endif
 #define HT_SIZE         (1u << HT_BITS)
 #define HT_MASK         (HT_SIZE - 1u)
 #define MAX_RUNS        4096
