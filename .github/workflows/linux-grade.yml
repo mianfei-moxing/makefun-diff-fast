@@ -1,0 +1,28 @@
+name: Linux grade
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+
+jobs:
+  grade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.4"
+      - name: Fetch competition kit
+        run: |
+          mkdir -p /tmp/kit
+          cd /tmp/kit
+          curl -fsSL "https://make.fun/c/diff-speed-01-run-20261126/kit" | tar xz
+          find /tmp/kit -maxdepth 2 -type f | head
+      - name: Grade entry
+        run: |
+          KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
+          cd "$KIT_DIR"
+          node cli/makefun.mjs grade-local --kit . --bot "$GITHUB_WORKSPACE" --driver process
