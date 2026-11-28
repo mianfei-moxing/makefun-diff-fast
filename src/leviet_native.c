@@ -40,6 +40,7 @@ static inline int eq_prefix(const char *a, const char *b, size_t n) {
 #define SYS_ftruncate  77
 #define SYS_exit_group 231
 #define SYS_openat     257
+#define SYS_fallocate  285
 
 #define AT_FDCWD        (-100)
 #define O_RDONLY        0
@@ -56,6 +57,7 @@ static inline int eq_prefix(const char *a, const char *b, size_t n) {
 #define MADV_SEQUENTIAL 2
 #define MADV_WILLNEED   3
 #define MADV_HUGEPAGE   14
+#define MADV_POPULATE_READ 22
 
 static inline long sc1(long n, long a1) {
   long r;
@@ -90,6 +92,9 @@ static inline long sc6(long n, long a1, long a2, long a3, long a4, long a5, long
 static inline void sys_exit_group(int code) { sc1(SYS_exit_group, code); __builtin_unreachable(); }
 static inline long sys_openat(const char *path, int flags, int mode) { return sc4(SYS_openat, AT_FDCWD, (long)path, flags, mode); }
 static inline long sys_ftruncate(long fd, uint64_t len) { return sc2(SYS_ftruncate, fd, (long)len); }
+static inline long sys_fallocate(long fd, long mode, uint64_t offset, uint64_t len) {
+  return sc4(SYS_fallocate, fd, mode, (long)offset, (long)len);
+}
 static inline long sys_write_all(long fd, const uint8_t *buf, size_t n) {
   size_t off = 0;
   while (off < n) {
@@ -126,7 +131,13 @@ static inline const uint8_t *sys_mmap_ro(long fd, size_t len) {
     if (r < 0 && r >= -4095) return NULL;
   }
 #ifdef USE_INPUT_WILLNEED
-  sc3(SYS_madvise, r, (long)len, MADV_SEQUENTIAL | MADV_WILLNEED);
+  sc3(SYS_madvise, r, (long)len, MADV_WILLNEED);
+#endif
+#ifdef USE_INPUT_SEQUENTIAL
+  sc3(SYS_madvise, r, (long)len, MADV_SEQUENTIAL);
+#endif
+#ifdef USE_INPUT_POPULATE_READ
+  sc3(SYS_madvise, r, (long)len, MADV_POPULATE_READ);
 #endif
   return (const uint8_t *)r;
 }
@@ -1871,6 +1882,9 @@ static void init_entry(int argc, char **argv, char **envp) {
   long outFd = sys_openat(outPathPtr, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 #endif
   if (outFd < 0) return;
+#ifdef USE_OUTPUT_FALLOCATE
+  sys_fallocate(outFd, 0, 0, fsz);
+#endif
 #ifdef USE_OUTPUT_MMAP
   uint64_t outCap = fsz * 2 + 4096;
   if (sys_ftruncate(outFd, outCap) < 0) { sys_close(outFd); return; }
