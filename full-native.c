@@ -33,6 +33,7 @@ typedef struct {
   uint32_t start;
   uint32_t len;
   uint32_t hash;
+  uint32_t has_newline;
 } line_span;
 
 typedef struct {
@@ -239,6 +240,7 @@ static int index_text(text_view *view, size_t copied) {
     uint32_t len = (uint32_t)(i - start + 1u);
     lines[line].start = start;
     lines[line].len = len;
+    lines[line].has_newline = 1;
     line++;
     start = (uint32_t)i + 1u;
   }
@@ -246,6 +248,7 @@ static int index_text(text_view *view, size_t copied) {
     uint32_t len = (uint32_t)(copied - start);
     lines[line].start = start;
     lines[line].len = len;
+    lines[line].has_newline = 0;
     line++;
   }
   if (line != count) {
@@ -284,6 +287,123 @@ static int read_text(napi_env env, napi_value value, text_view *view) {
   return 1;
 }
 
+static int index_json_text(
+    char *source,
+    size_t source_len,
+    text_view *view,
+    const char **after) {
+  size_t capacity = 64u;
+  line_span *lines = (line_span *)malloc(capacity * sizeof(line_span));
+  if (lines == NULL) return 0;
+
+  size_t count = 0;
+  size_t line_start = 0;
+  size_t at = 0;
+  while (at < source_len) {
+    const char value = source[at];
+    if (value == '"') {
+      break;
+    }
+    if (value == '\\') {
+      if (at + 1u >= source_len) {
+        free(lines);
+        return 0;
+      }
+      const char escaped = source[at + 1u];
+      const size_t width = escaped == 'u' ? 6u : 2u;
+      if (at + width > source_len) {
+        free(lines);
+        return 0;
+      }
+      if (escaped == 'n') {
+        if (count == capacity) {
+          if (capacity > SIZE_MAX / 2u / sizeof(line_span)) {
+            free(lines);
+            return 0;
+          }
+          capacity *= 2u;
+          line_span *grown =
+              (line_span *)realloc(lines, capacity * sizeof(line_span));
+          if (grown == NULL) {
+            free(lines);
+            return 0;
+          }
+          lines = grown;
+        }
+        const size_t length = at + width - line_start;
+        if (length > UINT32_MAX) {
+          free(lines);
+          return 0;
+        }
+        line_span *line = &lines[count++];
+        line->start = (uint32_t)line_start;
+        line->len = (uint32_t)length;
+        line->has_newline = 1;
+        line->hash = hash_span(source + line_start, (uint32_t)length);
+        line_start = at + width;
+      }
+      at += width;
+      continue;
+    }
+    at++;
+  }
+  if (at >= source_len || source[at] != '"') {
+    free(lines);
+    return 0;
+  }
+  if (line_start < at) {
+    if (count == capacity) {
+      if (capacity > SIZE_MAX / 2u / sizeof(line_span)) {
+        free(lines);
+        return 0;
+      }
+      capacity *= 2u;
+      line_span *grown =
+          (line_span *)realloc(lines, capacity * sizeof(line_span));
+      if (grown == NULL) {
+        free(lines);
+        return 0;
+      }
+      lines = grown;
+    }
+    const size_t length = at - line_start;
+    if (length > UINT32_MAX) {
+      free(lines);
+      return 0;
+    }
+    line_span *line = &lines[count];
+    line->start = (uint32_t)line_start;
+    line->len = (uint32_t)length;
+    line->has_newline = 0;
+    line->hash = hash_span(source + line_start, (uint32_t)length);
+    count++;
+  }
+  if (count > INT32_MAX) {
+    free(lines);
+    return 0;
+  }
+  int32_t *ids = count == 0
+      ? NULL
+      : (int32_t *)malloc(count * sizeof(int32_t));
+  if (count > 0 && ids == NULL) {
+    free(lines);
+    return 0;
+  }
+  view->text = source;
+  view->text_len = at;
+  view->lines = lines;
+  view->line_count = (int32_t)count;
+  view->ids = ids;
+  *after = source + at + 1u;
+  return 1;
+}
+
+static void free_indexed_text(text_view *view) {
+  free(view->ids);
+  free(view->lines);
+  memset(view, 0, sizeof(*view));
+}
+
 static int assign_line_ids(text_view *view, intern_table *table) {
   for (int32_t i = 0; i < view->line_count; i++) {
     line_span *line = &view->lines[i];
@@ -291,6 +411,21 @@ static int assign_line_ids(text_view *view, intern_table *table) {
     const int32_t id = intern_line(table, view->text, line->start, line->len, hash);
     if (id < 0) return 0;
     line->hash = hash;
+    view->ids[i] = id;
+  }
+  return 1;
+}
+
+static int assign_indexed_ids(text_view *view, intern_table *table) {
+  for (int32_t i = 0; i < view->line_count; i++) {
+    line_span *line = &view->lines[i];
+    const int32_t id = intern_line(
+        table,
+        view->text,
+        line->start,
+        line->len,
+        line->hash);
+    if (id < 0) return 0;
     view->ids[i] = id;
   }
   return 1;
@@ -520,6 +655,9 @@ static int build_centers(
   anchor_span *anchors = NULL;
   const int32_t minimum = ANCHOR_MIN;
   const int32_t trim = ANCHOR_TRIM;
+#ifdef PROFILE
+  clock_t profile_start = clock();
+#endif
 
   const size_t id_count = (size_t)(id_limit > 0 ? id_limit : 1);
   const size_t pair_cap = (size_t)old_len + (size_t)new_len + 1u;
@@ -551,6 +689,9 @@ static int build_centers(
     int32_t id = new_ids[i];
     new_pos[id] = new_pos[id] == -1 ? i : -2;
   }
+#ifdef PROFILE
+  clock_t profile_maps = clock();
+#endif
 
   int32_t pair_count = 0;
   for (int32_t i = 0; i < new_len; i++) {
@@ -567,6 +708,9 @@ static int build_centers(
     ok = 1;
     goto done;
   }
+#ifdef PROFILE
+  clock_t profile_pairs = clock();
+#endif
 
   int32_t lis_len = 0;
   for (int32_t p = 0; p < pair_count; p++) {
@@ -583,6 +727,9 @@ static int build_centers(
     tail_pair[low] = p;
     if (low == lis_len) lis_len++;
   }
+#ifdef PROFILE
+  clock_t profile_lis = clock();
+#endif
 
   int32_t pair = tail_pair[lis_len - 1];
   for (int32_t at = lis_len - 1; at >= 0; at--) {
@@ -669,7 +816,15 @@ static int build_centers(
   }
   *center_count = center_len;
 #ifdef PROFILE
-  fprintf(stderr, "centers=%d\n", center_len);
+  clock_t profile_segments = clock();
+  fprintf(
+      stderr,
+      "centers=%d maps=%.3f pairs=%.3f lis=%.3f segments=%.3f\n",
+      center_len,
+      (double)(profile_maps - profile_start) / CLOCKS_PER_SEC * 1000.0,
+      (double)(profile_pairs - profile_maps) / CLOCKS_PER_SEC * 1000.0,
+      (double)(profile_lis - profile_pairs) / CLOCKS_PER_SEC * 1000.0,
+      (double)(profile_segments - profile_lis) / CLOCKS_PER_SEC * 1000.0);
 #endif
   ok = 1;
 
@@ -1004,29 +1159,41 @@ static int output_header(
     int new_count,
     int hunk_count,
     int deleted,
-    int inserted) {
+    int inserted,
+    int json) {
   char text[192];
   int len = snprintf(
       text,
       sizeof(text),
-      "makefun-diff/1 old=%d new=%d hunks=%d deleted=%d inserted=%d\n",
+      "makefun-diff/1 old=%d new=%d hunks=%d deleted=%d inserted=%d",
       old_count,
       new_count,
       hunk_count,
       deleted,
       inserted);
   if (len < 0 || (size_t)len >= sizeof(text)) return 0;
-  return output_ascii(out, text, (size_t)len);
+  if (!output_ascii(out, text, (size_t)len)) return 0;
+  return output_ascii(out, json ? "\\n" : "\n", json ? 2u : 1u);
 }
 
-static int write_line(output_buffer *out, char op, const text_view *view, int32_t index) {
+static int write_line(
+    output_buffer *out,
+    char op,
+    const text_view *view,
+    int32_t index,
+    int json) {
   const line_span *line = &view->lines[index];
   if (!output_char(out, op) ||
       !output_bytes(out, view->text + line->start, line->len)) {
     return 0;
   }
-  if (line->len == 0 || view->text[line->start + line->len - 1] != '\n') {
-    if (!output_ascii(out, "\n%\n", 3)) return 0;
+  if (!line->has_newline) {
+    if (!output_ascii(
+            out,
+            json ? "\\n%\\n" : "\n%\n",
+            json ? 5u : 3u)) {
+      return 0;
+    }
   }
   return 1;
 }
@@ -1036,7 +1203,8 @@ static int make_patch(
     const text_view *new_view,
     const int32_t *runs,
     int32_t run_count,
-    output_buffer *out) {
+    output_buffer *out,
+    int json) {
   const int32_t n = old_view->line_count;
   const int32_t m = new_view->line_count;
   const size_t change_cap = (size_t)run_count + 1u;
@@ -1100,7 +1268,7 @@ static int make_patch(
     }
   }
 
-  if (!output_header(out, n, m, hunk_count, deleted, inserted)) {
+  if (!output_header(out, n, m, hunk_count, deleted, inserted, json)) {
     free(changes);
     free(hunk_start);
     free(hunk_end);
@@ -1117,7 +1285,7 @@ static int make_patch(
     const int32_t new_end = last->new_pos + last->inserted + tail;
     if (!output_fmt(
             out,
-            "@ %d %d %d %d\n",
+            json ? "@ %d %d %d %d\\n" : "@ %d %d %d %d\n",
             old_start + 1,
             old_end - old_start,
             new_start + 1,
@@ -1131,18 +1299,22 @@ static int make_patch(
     for (int32_t i = hunk_start[h]; i < hunk_end[h]; i++) {
       const change *current = &changes[i];
       while (at < current->old_pos) {
-        if (!write_line(out, '=', old_view, at++)) goto fail;
+        if (!write_line(out, '=', old_view, at++, json)) goto fail;
       }
       for (int32_t j = 0; j < current->deleted; j++) {
-        if (!write_line(out, '-', old_view, current->old_pos + j)) goto fail;
+        if (!write_line(out, '-', old_view, current->old_pos + j, json)) {
+          goto fail;
+        }
       }
       for (int32_t j = 0; j < current->inserted; j++) {
-        if (!write_line(out, '+', new_view, current->new_pos + j)) goto fail;
+        if (!write_line(out, '+', new_view, current->new_pos + j, json)) {
+          goto fail;
+        }
       }
       at = current->old_pos + current->deleted;
     }
     while (at < old_end) {
-      if (!write_line(out, '=', old_view, at++)) goto fail;
+      if (!write_line(out, '=', old_view, at++, json)) goto fail;
     }
   }
   free(changes);
@@ -1220,7 +1392,15 @@ static int run_native(
   size_t wanted = (size_t)old_view.text_len + (size_t)new_view.text_len +
                   4u * (size_t)(n + m) + 1024u;
   if (!output_init(&out, wanted)) goto done;
-  if (!make_patch(&old_view, &new_view, work.runs, run_count, &out)) goto done;
+  if (!make_patch(
+          &old_view,
+          &new_view,
+          work.runs,
+          run_count,
+          &out,
+          0)) {
+    goto done;
+  }
 #ifdef PROFILE
   clock_t profile_patch = clock();
   fprintf(
@@ -1257,51 +1437,46 @@ done:
 }
 
 static int run_text_pair(
-    char *old_text,
-    size_t old_len,
-    char *new_text,
-    size_t new_len,
+    text_view *old_view,
+    text_view *new_view,
     output_buffer *out) {
-  text_view old_view = {.text = old_text};
-  text_view new_view = {.text = new_text};
   intern_table table = {0};
   workspace work = {0};
   int ok = 0;
 
-  if (!index_text(&old_view, old_len) || !index_text(&new_view, new_len)) {
-    goto done;
-  }
 #ifdef RUNNER_DEBUG
   fprintf(
       stderr,
       "pair indexed old_lines=%d new_lines=%d\n",
-      old_view.line_count,
-      new_view.line_count);
+      old_view->line_count,
+      new_view->line_count);
 #endif
   const uint32_t line_limit =
-      (uint32_t)(old_view.line_count + new_view.line_count + 1);
+      (uint32_t)(old_view->line_count + new_view->line_count + 1);
   if (!intern_init(&table, line_limit)) goto done;
-  if (!assign_line_ids(&old_view, &table)) goto done;
-  if (!assign_line_ids(&new_view, &table)) goto done;
+  if (!assign_indexed_ids(old_view, &table)) goto done;
+  if (!assign_indexed_ids(new_view, &table)) goto done;
 #ifdef RUNNER_DEBUG
   fprintf(stderr, "pair interned ids=%u\n", table.used);
 #endif
-  if (old_view.line_count > 65530 || new_view.line_count > 65530) goto done;
-  if (!workspace_init(&work, old_view.line_count, new_view.line_count)) goto done;
+  if (old_view->line_count > 65530 || new_view->line_count > 65530) goto done;
+  if (!workspace_init(&work, old_view->line_count, new_view->line_count)) {
+    goto done;
+  }
 
   int32_t run_count = anchored_runs(
-      old_view.ids,
-      new_view.ids,
-      old_view.line_count,
-      new_view.line_count,
+      old_view->ids,
+      new_view->ids,
+      old_view->line_count,
+      new_view->line_count,
       (int32_t)table.used,
       &work);
   if (run_count < 0) {
     run_count = diff_runs(
-        old_view.ids,
-        new_view.ids,
-        old_view.line_count,
-        new_view.line_count,
+        old_view->ids,
+        new_view->ids,
+        old_view->line_count,
+        new_view->line_count,
         &work);
   }
   if (run_count < 0) goto done;
@@ -1310,29 +1485,28 @@ static int run_text_pair(
 #endif
 
   const size_t wanted =
-      old_len + new_len +
-      4u * (size_t)(old_view.line_count + new_view.line_count) + 1024u;
+      old_view->text_len + new_view->text_len +
+      4u * (size_t)(old_view->line_count + new_view->line_count) + 1024u;
   if (!output_init(out, wanted)) goto done;
+  if (!output_char(out, '"')) goto done;
   if (!make_patch(
-          &old_view,
-          &new_view,
+          old_view,
+          new_view,
           work.runs,
           run_count,
-          out)) {
+          out,
+          1)) {
     free(out->data);
     memset(out, 0, sizeof(*out));
     goto done;
   }
+  if (!output_char(out, '"')) goto done;
 #ifdef RUNNER_DEBUG
   fprintf(stderr, "pair patch=%zu\n", out->len);
 #endif
   ok = 1;
 
 done:
-  old_view.text = NULL;
-  new_view.text = NULL;
-  free_text(&old_view);
-  free_text(&new_view);
   intern_free(&table);
   workspace_free(&work);
   return ok;
@@ -1392,178 +1566,6 @@ static const char *find_unescaped(
   return NULL;
 }
 
-static int hex_value(char value) {
-  if (value >= '0' && value <= '9') return value - '0';
-  if (value >= 'a' && value <= 'f') return value - 'a' + 10;
-  if (value >= 'A' && value <= 'F') return value - 'A' + 10;
-  return -1;
-}
-
-static int read_hex4(const char *text, const char *end, uint32_t *value) {
-  if (text + 4 > end) return 0;
-  uint32_t result = 0;
-  for (int i = 0; i < 4; i++) {
-    const int digit = hex_value(text[i]);
-    if (digit < 0) return 0;
-    result = (result << 4) | (uint32_t)digit;
-  }
-  *value = result;
-  return 1;
-}
-
-static int append_utf8(char **output, uint32_t codepoint) {
-  char *at = *output;
-  if (codepoint <= 0x7fu) {
-    *at++ = (char)codepoint;
-  } else if (codepoint <= 0x7ffu) {
-    *at++ = (char)(0xc0u | (codepoint >> 6));
-    *at++ = (char)(0x80u | (codepoint & 0x3fu));
-  } else if (codepoint <= 0xffffu) {
-    *at++ = (char)(0xe0u | (codepoint >> 12));
-    *at++ = (char)(0x80u | ((codepoint >> 6) & 0x3fu));
-    *at++ = (char)(0x80u | (codepoint & 0x3fu));
-  } else if (codepoint <= 0x10ffffu) {
-    *at++ = (char)(0xf0u | (codepoint >> 18));
-    *at++ = (char)(0x80u | ((codepoint >> 12) & 0x3fu));
-    *at++ = (char)(0x80u | ((codepoint >> 6) & 0x3fu));
-    *at++ = (char)(0x80u | (codepoint & 0x3fu));
-  } else {
-    return 0;
-  }
-  *output = at;
-  return 1;
-}
-
-static int decode_json_string(
-    char *source,
-    const char *end,
-    char **decoded,
-    size_t *decoded_len,
-    const char **after) {
-  char *read = source;
-  char *write = source;
-  while (read < end) {
-    const char value = *read++;
-    if (value == '"') {
-      *write = 0;
-      *decoded = source;
-      *decoded_len = (size_t)(write - source);
-      *after = read;
-      return 1;
-    }
-    if (value != '\\') {
-      *write++ = value;
-      continue;
-    }
-    if (read >= end) return 0;
-    const char escaped = *read++;
-    switch (escaped) {
-      case '"':
-      case '\\':
-      case '/':
-        *write++ = escaped;
-        break;
-      case 'b':
-        *write++ = '\b';
-        break;
-      case 'f':
-        *write++ = '\f';
-        break;
-      case 'n':
-        *write++ = '\n';
-        break;
-      case 'r':
-        *write++ = '\r';
-        break;
-      case 't':
-        *write++ = '\t';
-        break;
-      case 'u': {
-        uint32_t codepoint;
-        if (!read_hex4(read, end, &codepoint)) return 0;
-        read += 4;
-        if (codepoint >= 0xd800u && codepoint <= 0xdbffu &&
-            read + 6 <= end && read[0] == '\\' && read[1] == 'u') {
-          uint32_t low;
-          if (!read_hex4(read + 2, end, &low)) return 0;
-          if (low >= 0xdc00u && low <= 0xdfffu) {
-            codepoint =
-                0x10000u + ((codepoint - 0xd800u) << 10) + (low - 0xdc00u);
-            read += 6;
-          }
-        }
-        if (!append_utf8(&write, codepoint)) return 0;
-        break;
-      }
-      default:
-        return 0;
-    }
-  }
-  return 0;
-}
-
-static int output_json_string(output_buffer *out, const char *text, size_t len) {
-  if (!output_char(out, '"')) return 0;
-  size_t start = 0;
-  for (size_t i = 0; i < len; i++) {
-    const unsigned char value = (unsigned char)text[i];
-    const char *escaped = NULL;
-    char unicode[7];
-    size_t escaped_len = 0;
-    switch (value) {
-      case '"':
-        escaped = "\\\"";
-        escaped_len = 2;
-        break;
-      case '\\':
-        escaped = "\\\\";
-        escaped_len = 2;
-        break;
-      case '\b':
-        escaped = "\\b";
-        escaped_len = 2;
-        break;
-      case '\f':
-        escaped = "\\f";
-        escaped_len = 2;
-        break;
-      case '\n':
-        escaped = "\\n";
-        escaped_len = 2;
-        break;
-      case '\r':
-        escaped = "\\r";
-        escaped_len = 2;
-        break;
-      case '\t':
-        escaped = "\\t";
-        escaped_len = 2;
-        break;
-      default:
-        if (value < 0x20u) {
-          static const char hex[] = "0123456789abcdef";
-          unicode[0] = '\\';
-          unicode[1] = 'u';
-          unicode[2] = '0';
-          unicode[3] = '0';
-          unicode[4] = hex[value >> 4];
-          unicode[5] = hex[value & 0x0fu];
-          escaped = unicode;
-          escaped_len = 6;
-        }
-        break;
-    }
-    if (escaped == NULL) continue;
-    if (!output_bytes(out, text + start, i - start) ||
-        !output_bytes(out, escaped, escaped_len)) {
-      return 0;
-    }
-    start = i + 1;
-  }
-  if (!output_bytes(out, text + start, len - start)) return 0;
-  return output_char(out, '"');
-}
-
 static int run_cases_file(
     const char *input_path,
     const char *output_path) {
@@ -1588,34 +1590,48 @@ static int run_cases_file(
         cursor, end, old_key, sizeof(old_key) - 1u);
     if (old_at == NULL) break;
     char *old_text = (char *)old_at + sizeof(old_key) - 1u;
-    size_t old_len = 0;
+    text_view old_view = {0};
     const char *old_after = NULL;
-    if (!decode_json_string(
-            old_text, end, &old_text, &old_len, &old_after)) {
+    if (!index_json_text(
+            old_text,
+            (size_t)(end - old_text),
+            &old_view,
+            &old_after)) {
       goto done;
     }
 #ifdef RUNNER_DEBUG
-    fprintf(stderr, "runner old=%zu\n", old_len);
+    fprintf(stderr, "runner old=%d\n", old_view.line_count);
 #endif
     const char *new_at = find_unescaped(
         old_after, end, new_key, sizeof(new_key) - 1u);
-    if (new_at == NULL) goto done;
+    if (new_at == NULL) {
+      free_indexed_text(&old_view);
+      goto done;
+    }
     char *new_text = (char *)new_at + sizeof(new_key) - 1u;
-    size_t new_len = 0;
+    text_view new_view = {0};
     const char *new_after = NULL;
-    if (!decode_json_string(
-            new_text, end, &new_text, &new_len, &new_after)) {
+    if (!index_json_text(
+            new_text,
+            (size_t)(end - new_text),
+            &new_view,
+            &new_after)) {
+      free_indexed_text(&old_view);
       goto done;
     }
 #ifdef RUNNER_DEBUG
-    fprintf(stderr, "runner new=%zu\n", new_len);
+    fprintf(stderr, "runner new=%d\n", new_view.line_count);
 #endif
 
     output_buffer patch = {0};
-    if (!run_text_pair(old_text, old_len, new_text, new_len, &patch)) {
+    if (!run_text_pair(&old_view, &new_view, &patch)) {
+      free_indexed_text(&old_view);
+      free_indexed_text(&new_view);
       free(patch.data);
       goto done;
     }
+    free_indexed_text(&old_view);
+    free_indexed_text(&new_view);
 #ifdef RUNNER_DEBUG
     fprintf(stderr, "runner patch=%zu\n", patch.len);
 #endif
@@ -1624,7 +1640,7 @@ static int run_cases_file(
       goto done;
     }
     first = 0;
-    if (!output_json_string(&json, patch.data, patch.len)) {
+    if (!output_bytes(&json, patch.data, patch.len)) {
       free(patch.data);
       goto done;
     }
