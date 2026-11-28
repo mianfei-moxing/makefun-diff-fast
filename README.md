@@ -28,11 +28,12 @@ const patch = run({ old: 'a\nb\n', new: 'a\nc\n' });
 
 ## Verification
 
-- Exact against the competition reference on 200 generated seeds (800 cases).
+- Exact against the competition reference on 100 fresh generated seeds
+  (400 cases).
 - Practice output SHA-256:
   `2009ac33d9bac5da22f5d97d0e39318ccd8efba1b2f37b4b6c18fa73f8120bb6`.
 - The shipped `d.node` SHA-256:
-  `92dfdfbb52e782be0dd3e8980d729dc78e8201c7f34874eb8ad7537b3fb03d13`.
+  `e2fa914f20c92ce84fdb9b652d79f96632238f0ff54672710f68dbd293026f32`.
 - The Zig `-Os` Linux rebuild reproduces the shipped binary byte for byte.
 
 ## Build
@@ -42,7 +43,9 @@ const patch = run({ old: 'a\nb\n', new: 'a\nc\n' });
 ```
 
 The reproducible build targets Linux x86-64 with AVX2, BMI1, POPCNT and CRC32C,
-the features required by the submitted native path.
+the features required by the submitted native path. It uses a shared lazy input
+mapping with `MADV_WILLNEED`, a single populated mmap workspace, and keep-size
+output preallocation.
 
 ## Attribution
 

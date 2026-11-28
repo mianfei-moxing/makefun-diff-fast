@@ -5,7 +5,7 @@ ZIG="${1:-zig}"
 
 "$ZIG" cc \
   -target x86_64-linux-gnu \
-  -O2 -flto -mavx2 -msse4.2 -mcrc32 -std=c11 \
+  -Os -mavx2 -msse4.2 -mcrc32 -std=c11 \
   -fPIC -shared -nostdlib -ffreestanding -fno-builtin \
   -fno-stack-protector -fno-plt -fno-asynchronous-unwind-tables \
   -fno-ident -fvisibility=hidden -w \

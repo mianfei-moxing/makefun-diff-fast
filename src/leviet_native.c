@@ -1,10 +1,10 @@
-// v9.3 Ultra-Lean Minimal-Fault Freestanding x86-64 C11 Exact makefun-diff 1.0.0 Engine (.node)
-// - ZERO .bss! Entire ~1.25 MiB workspace allocated in ONE mmap(MAP_PRIVATE|MAP_ANONYMOUS|MAP_POPULATE) -> ZERO runtime Sentry page faults!
-// - MAP_SHARED|MAP_POPULATE read-only input mmap (MAP_PRIVATE fallback)
-// - SoA id_fl[u8] (45 KiB L1/L2) + id_pos[u16] (90 KiB L2) + overlaid id_off/id_len
-// - 8-line batched MLP-prefetched scan_old_avx2 (_mm_prefetch on ht[slot])
-// - Overlaid 800 KiB out_buf (1 SYS_write per case = 4 writes total!) + single-YMM <=32B emit fast-path
-// - -Wl,-z,noseparate-code compact ELF, zero libc, zero GOT relocs, Dual AVX2/SSE2 + SYS_exit_group(0)!
+// Freestanding x86-64 C11 makefun-diff 1.0.0 engine loaded as a Node addon.
+// - One populated anonymous mmap for the overlaid workspace, with no static BSS
+// - Lazy shared read-only input mapping followed by MADV_WILLNEED
+// - SoA id_fl[u8] + id_pos[u16] + overlaid id_off/id_len
+// - AVX2 line scanning and hashing with SSE2 fallback
+// - 512 KiB output buffer plus keep-size output preallocation
+// - Zero libc dependencies, no GOT relocations, direct Linux syscalls
 
 #include <stdint.h>
 #include <stddef.h>
