@@ -103,7 +103,9 @@ static inline long sys_fstat_size(long fd, uint64_t *size_out) {
   return 0;
 }
 static inline const uint8_t *sys_mmap_ro(long fd, size_t len) {
-#if defined(USE_INPUT_LAZY)
+#if defined(USE_INPUT_LAZY) && defined(USE_MAP_SHARED)
+  long r = sc6(SYS_mmap, 0, (long)len, PROT_READ, MAP_SHARED, fd, 0);
+#elif defined(USE_INPUT_LAZY)
   long r = sc6(SYS_mmap, 0, (long)len, PROT_READ, MAP_PRIVATE, fd, 0);
 #elif !defined(USE_MAP_SHARED)
   long r = sc6(SYS_mmap, 0, (long)len, PROT_READ, MAP_PRIVATE | MAP_POPULATE, fd, 0);

@@ -29,8 +29,9 @@ jobs:
           variants=(
             "o2|-O2|"
             "shared|-O2|-DUSE_MAP_SHARED"
-            "lazy|-O2|-DUSE_INPUT_LAZY"
-            "worklazy|-O2|-DUSE_WORK_LAZY"
+            "lazywork|-O2|-DUSE_INPUT_LAZY -DUSE_WORK_LAZY"
+            "sharedlazy|-O2|-DUSE_MAP_SHARED -DUSE_INPUT_LAZY"
+            "alllazy|-O2|-DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_WORK_LAZY"
           )
           for variant in "${variants[@]}"; do
             IFS='|' read -r name opt extra <<< "$variant"
@@ -66,7 +67,7 @@ jobs:
           import statistics
           import subprocess
 
-          variants = ["o2", "shared", "lazy", "worklazy"]
+          variants = ["o2", "shared", "lazywork", "sharedlazy", "alllazy"]
           expected = "2009ac33d9bac5da22f5d97d0e39318ccd8efba1b2f37b4b6c18fa73f8120bb6"
 
           for name in variants:
