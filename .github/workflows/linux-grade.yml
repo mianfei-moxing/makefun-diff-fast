@@ -28,3 +28,18 @@ jobs:
           KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
           cd "$KIT_DIR"
           node cli/makefun.mjs grade-local --kit . --bot "$GITHUB_WORKSPACE" --driver process
+      - name: Measure native practice run
+        run: |
+          KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
+          sudo mkdir -p /input /output
+          sudo cp "$KIT_DIR/practice/input/cases.json" /input/cases.json
+          for round in $(seq 1 12); do
+            sudo rm -f /output/answers.json
+            /usr/bin/time -f "cpu $round user=%U system=%S wall=%e" node "$GITHUB_WORKSPACE/main.ts"
+            sha256sum /output/answers.json
+            if [ "$round" -gt 1 ]; then
+              cmp /output/answers.json /tmp/answers-first.json
+            else
+              cp /output/answers.json /tmp/answers-first.json
+            fi
+          done
