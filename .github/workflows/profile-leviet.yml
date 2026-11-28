@@ -31,12 +31,11 @@ jobs:
       - name: Build profiled native entry
         run: |
           variants=(
-            "opt512|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE"
-            "opt256|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE -DOUT_CAP=261632"
-            "opt768|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE -DOUT_CAP=786688"
-            "static|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_OUTPUT_FALLOCATE"
-            "nowill|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE"
             "nolt|-O2|-DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE"
+            "noltstatic|-O2|-DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_OUTPUT_FALLOCATE"
+            "noltnoalloc|-O2|-DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE"
+            "osnolt|-Os|-DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE"
+            "oslto|-Os|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE"
           )
           for variant in "${variants[@]}"; do
             IFS='|' read -r name opt extra <<< "$variant"
@@ -72,7 +71,7 @@ jobs:
           import statistics
           import subprocess
 
-          variants = ["opt512", "opt256", "opt768", "static", "nowill", "nolt"]
+          variants = ["nolt", "noltstatic", "noltnoalloc", "osnolt", "oslto"]
           external = ["submitted"]
           expected = "2009ac33d9bac5da22f5d97d0e39318ccd8efba1b2f37b4b6c18fa73f8120bb6"
 
@@ -117,7 +116,7 @@ jobs:
               valid.append(name)
 
           values = {name: [] for name in valid}
-          for round_index in range(600):
+          for round_index in range(1200):
               order = valid[round_index % len(valid):] + valid[:round_index % len(valid)]
               for name in order:
                   subprocess.run(["rm", "-f", "/output/answers.json"], check=True)
@@ -141,6 +140,6 @@ jobs:
                   "cpu_median_us",
                   round(statistics.median(ordered), 1),
                   "trimmed_mean_us",
-                  round(statistics.mean(ordered[48:-48]), 1),
+                  round(statistics.mean(ordered[96:-96]), 1),
               )
           PY
