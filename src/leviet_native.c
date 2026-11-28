@@ -36,6 +36,7 @@ static inline int eq_prefix(const char *a, const char *b, size_t n) {
 #define SYS_close      3
 #define SYS_fstat      5
 #define SYS_mmap       9
+#define SYS_madvise    28
 #define SYS_ftruncate  77
 #define SYS_exit_group 231
 #define SYS_openat     257
@@ -52,6 +53,8 @@ static inline int eq_prefix(const char *a, const char *b, size_t n) {
 #define MAP_PRIVATE     2
 #define MAP_ANONYMOUS   0x20
 #define MAP_POPULATE    0x8000
+#define MADV_SEQUENTIAL 2
+#define MADV_WILLNEED   3
 
 static inline long sc1(long n, long a1) {
   long r;
@@ -121,6 +124,9 @@ static inline const uint8_t *sys_mmap_ro(long fd, size_t len) {
     r = sc6(SYS_mmap, 0, (long)len, PROT_READ, MAP_PRIVATE, fd, 0);
     if (r < 0 && r >= -4095) return NULL;
   }
+#ifdef USE_INPUT_WILLNEED
+  sc3(SYS_madvise, r, (long)len, MADV_SEQUENTIAL | MADV_WILLNEED);
+#endif
   return (const uint8_t *)r;
 }
 static inline void *sys_mmap_anon_pop(size_t len) {
@@ -897,7 +903,15 @@ static inline uint32_t hash32_ge8(const uint8_t *p, uint32_t len) {
   __builtin_memcpy(&v0, p, 8);
   __builtin_memcpy(&v1, p + len - 8, 8);
   __builtin_memcpy(&vm, p + (len >> 1) - 4, 8);
-#ifdef USE_MULHASH
+#ifdef USE_MULHASH_FAST
+  uint64_t h = (v0 ^ ((v1 << 21) | (v1 >> 43))
+                   ^ ((vm << 42) | (vm >> 22)) ^ len)
+             * 0x9e3779b97f4a7c15ULL;
+#ifdef ENABLE_PROF
+  p_hashes++;
+#endif
+  return (uint32_t)(h ^ (h >> 32));
+#elif defined(USE_MULHASH)
   uint64_t h = v0 ^ (v1 * 0x9e3779b97f4a7c15ULL)
                   ^ ((vm ^ len) * 0xc2b2ae3d27d4eb4fULL);
   h ^= h >> 30;

@@ -27,10 +27,10 @@ jobs:
       - name: Build profiled native entry
         run: |
           variants=(
-            "best|-O2|-DUSE_MAP_SHARED -DUSE_INPUT_LAZY"
-            "outmap|-O2|-DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_OUTPUT_MMAP"
-            "lto|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY"
-            "outmaplto|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_OUTPUT_MMAP"
+            "base|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY"
+            "mul|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_MULHASH_FAST"
+            "will|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED"
+            "mulwill|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_MULHASH_FAST -DUSE_INPUT_WILLNEED"
           )
           for variant in "${variants[@]}"; do
             IFS='|' read -r name opt extra <<< "$variant"
@@ -66,7 +66,7 @@ jobs:
           import statistics
           import subprocess
 
-          variants = ["best", "outmap", "lto", "outmaplto"]
+          variants = ["base", "mul", "will", "mulwill"]
           expected = "2009ac33d9bac5da22f5d97d0e39318ccd8efba1b2f37b4b6c18fa73f8120bb6"
 
           for name in variants:
