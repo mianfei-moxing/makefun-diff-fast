@@ -1,0 +1,118 @@
+name: Check LeViet native
+
+on:
+  push:
+    branches:
+      - leviet-check
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.4"
+      - name: Fetch competition kit
+        run: |
+          mkdir -p /tmp/kit
+          cd /tmp/kit
+          curl -fsSL "https://make.fun/c/diff-speed-01-run-20261126/kit" | tar xz
+      - name: Fetch LeViet native entry
+        run: |
+          mkdir -p /tmp/leviet
+          curl -fsSL "https://codeload.github.com/LeVietXuanKG/diff-speed-01-20261126/tar.gz/f9542fe65996d5e46dea8c6fa426f39a27f9a2e8" |
+            tar xz -C /tmp/leviet --strip-components=1
+          sha256sum /tmp/leviet/d.node
+      - name: Validate generated seeds
+        run: |
+          set -euo pipefail
+          KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
+          sudo mkdir -p /input /output
+          sudo chown "$(id -u):$(id -g)" /input /output
+          for n in $(seq 1000 1009); do
+            seed="$(printf '%064x' "$n")"
+            printf '{"schema":"agent-fun/instance-seed/v1","seed":"%s"}\n' "$seed" > /tmp/seed.json
+            rm -rf /tmp/gen-input /tmp/gen-output
+            mkdir -p /tmp/gen-input
+            MAKEFUN_INPUT_DIR=/tmp/gen-input MAKEFUN_OUTPUT_DIR=/tmp/gen-output \
+              node "$KIT_DIR/program/generator/draw.ts"
+            cp /tmp/gen-output/input/cases.json /input/cases.json
+            rm -f /output/answers.json
+            node /tmp/leviet/main.ts
+            node -e '
+              const fs = require("node:fs");
+              const answers = JSON.parse(fs.readFileSync("/output/answers.json", "utf8"));
+              const expected = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+              if (answers.length !== expected.cases.length) throw new Error("answer count");
+              for (let i = 0; i < answers.length; i++) {
+                if (answers[i] !== expected.cases[i].output) {
+                  throw new Error(`seed ${process.argv[2]} case ${i} differs`);
+                }
+              }
+            ' /tmp/gen-output/reference/expected.json "$n"
+            echo "seed $n: ok"
+          done
+      - name: Compare practice CPU
+        run: |
+          set -euo pipefail
+          KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
+          cp "$KIT_DIR/practice/input/cases.json" /input/cases.json
+          rm -f /output/answers.json
+          MAKEFUN_NATIVE=./os.node node bench/main.ts
+          sha256sum /output/answers.json
+          cp /output/answers.json /tmp/os-answers.json
+          rm -f /output/answers.json
+          node /tmp/leviet/main.ts
+          sha256sum /output/answers.json
+          cmp /output/answers.json /tmp/os-answers.json
+          python3 - <<'PY'
+          import os
+          import resource
+          import statistics
+          import subprocess
+
+          entries = [
+              ("mmap_os", f"{os.environ['GITHUB_WORKSPACE']}/bench/main.ts", {
+                  "MAKEFUN_NATIVE": "./os.node",
+              }),
+              ("leviet", "/tmp/leviet/main.ts", {}),
+          ]
+          values = {name: [] for name, _, _ in entries}
+          for round_index in range(40):
+              order = entries[round_index % len(entries):] + entries[:round_index % len(entries)]
+              for name, entry, extra_env in order:
+                  try:
+                      os.remove("/output/answers.json")
+                  except FileNotFoundError:
+                      pass
+                  before = resource.getrusage(resource.RUSAGE_CHILDREN)
+                  subprocess.run(
+                      ["node", entry],
+                      check=True,
+                      env={**os.environ, **extra_env},
+                  )
+                  after = resource.getrusage(resource.RUSAGE_CHILDREN)
+                  values[name].append(
+                      (
+                          after.ru_utime
+                          - before.ru_utime
+                          + after.ru_stime
+                          - before.ru_stime
+                      )
+                      * 1_000_000
+                  )
+
+          for name, _, _ in entries:
+              ordered = sorted(values[name])
+              trimmed = ordered[6:-6]
+              print(
+                  name,
+                  "median_us",
+                  round(statistics.median(ordered), 1),
+                  "trimmed_mean_us",
+                  round(statistics.mean(trimmed), 1),
+              )
+          PY
