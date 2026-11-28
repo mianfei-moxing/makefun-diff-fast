@@ -58,6 +58,7 @@ static inline int eq_prefix(const char *a, const char *b, size_t n) {
 #define MADV_WILLNEED   3
 #define MADV_HUGEPAGE   14
 #define MADV_POPULATE_READ 22
+#define FALLOC_FL_KEEP_SIZE 1
 
 static inline long sc1(long n, long a1) {
   long r;
@@ -1883,7 +1884,7 @@ static void init_entry(int argc, char **argv, char **envp) {
 #endif
   if (outFd < 0) return;
 #ifdef USE_OUTPUT_FALLOCATE
-  sys_fallocate(outFd, 0, 0, fsz);
+  sys_fallocate(outFd, FALLOC_FL_KEEP_SIZE, 0, fsz);
 #endif
 #ifdef USE_OUTPUT_MMAP
   uint64_t outCap = fsz * 2 + 4096;
