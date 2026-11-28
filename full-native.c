@@ -11,6 +11,20 @@
 #define INSERT 2
 #define CONTEXT 3
 
+#ifndef ANCHOR_MIN
+#define ANCHOR_MIN 14
+#endif
+
+#ifndef ANCHOR_TRIM
+#define ANCHOR_TRIM 0
+#endif
+
+#ifndef BAND_RADIUS
+#define BAND_RADIUS 4
+#endif
+
+#define BAND_STATES (2 * BAND_RADIUS + 1)
+
 typedef struct {
   uint32_t start;
   uint32_t len;
@@ -18,7 +32,7 @@ typedef struct {
 } line_span;
 
 typedef struct {
-  uint16_t *text;
+  char *text;
   size_t text_len;
   line_span *lines;
   int32_t line_count;
@@ -26,15 +40,22 @@ typedef struct {
 } text_view;
 
 typedef struct {
-  uint32_t *slots;
-  uint32_t *hashes;
+  struct {
+    uint32_t id;
+    uint32_t hash;
+  } *slots;
   uint32_t *rep_start;
   uint32_t *rep_len;
-  const uint16_t **rep_data;
+  const char **rep_data;
   uint32_t cap;
   uint32_t used;
   uint32_t limit;
 } intern_table;
+
+#ifdef PROFILE
+static uint64_t intern_probes = 0;
+static uint64_t intern_compares = 0;
+#endif
 
 typedef struct {
   int32_t *v;
@@ -61,7 +82,7 @@ typedef struct {
 } anchor_span;
 
 typedef struct {
-  uint16_t *data;
+  char *data;
   size_t len;
   size_t cap;
 } output_buffer;
@@ -88,15 +109,13 @@ static int intern_init(intern_table *table, uint32_t line_limit) {
   if (line_limit > UINT32_MAX / 2u) return 0;
   wanted = line_limit * 2u + 1u;
   if (!allocate_power_of_two(wanted, &table->cap)) return 0;
-  table->slots = (uint32_t *)calloc((size_t)table->cap, sizeof(uint32_t));
-  table->hashes = (uint32_t *)malloc((size_t)line_limit * sizeof(uint32_t));
+  table->slots = calloc((size_t)table->cap, sizeof(*table->slots));
   table->rep_start = (uint32_t *)malloc((size_t)line_limit * sizeof(uint32_t));
   table->rep_len = (uint32_t *)malloc((size_t)line_limit * sizeof(uint32_t));
-  table->rep_data = (const uint16_t **)malloc((size_t)line_limit * sizeof(uint16_t *));
-  if (table->slots == NULL || table->hashes == NULL || table->rep_start == NULL ||
+  table->rep_data = (const char **)malloc((size_t)line_limit * sizeof(char *));
+  if (table->slots == NULL || table->rep_start == NULL ||
       table->rep_len == NULL || table->rep_data == NULL) {
     free(table->slots);
-    free(table->hashes);
     free(table->rep_start);
     free(table->rep_len);
     free(table->rep_data);
@@ -109,84 +128,87 @@ static int intern_init(intern_table *table, uint32_t line_limit) {
 
 static void intern_free(intern_table *table) {
   free(table->slots);
-  free(table->hashes);
   free(table->rep_start);
   free(table->rep_len);
   free(table->rep_data);
   memset(table, 0, sizeof(*table));
 }
 
-static inline int32_t span_equal(const uint16_t *a, const uint16_t *b, uint32_t len) {
-  return len == 0 || memcmp(a, b, (size_t)len * sizeof(uint16_t)) == 0;
+static inline int32_t span_equal(const char *a, const char *b, uint32_t len) {
+  return len == 0 || memcmp(a, b, (size_t)len) == 0;
 }
 
 static int32_t intern_line(
     intern_table *table,
-    const uint16_t *source,
+    const char *source,
     uint32_t start,
     uint32_t len,
     uint32_t hash) {
   uint32_t mask = table->cap - 1u;
   uint32_t slot = hash & mask;
-  const uint16_t *value = source + start;
+  const char *value = source + start;
   for (;;) {
-    uint32_t stored = table->slots[slot];
+#ifdef PROFILE
+    intern_probes++;
+#endif
+    uint32_t stored = table->slots[slot].id;
     if (stored == 0) {
       uint32_t id = table->used++;
       if (id >= table->limit) return -1;
-      table->hashes[id] = hash;
       table->rep_start[id] = start;
       table->rep_len[id] = len;
       table->rep_data[id] = source;
-      table->slots[slot] = id + 1u;
+      table->slots[slot].id = id + 1u;
+      table->slots[slot].hash = hash;
       return (int32_t)id;
     }
     uint32_t id = stored - 1u;
-    if (table->hashes[id] == hash && table->rep_len[id] == len &&
-        span_equal(table->rep_data[id] + table->rep_start[id], value, len)) {
-      return (int32_t)id;
+    if (table->slots[slot].hash == hash && table->rep_len[id] == len) {
+#ifdef PROFILE
+      intern_compares++;
+#endif
+      if (span_equal(table->rep_data[id] + table->rep_start[id], value, len)) {
+        return (int32_t)id;
+      }
     }
     slot = (slot + 1u) & mask;
   }
 }
 
-static uint32_t hash_span(const uint16_t *value, uint32_t len) {
-  uint32_t hash = 2166136261u;
-  for (uint32_t i = 0; i < len; i++) {
-    hash ^= (uint32_t)value[i];
-    hash *= 16777619u;
+static uint32_t hash_span(const char *value, uint32_t len) {
+  uint64_t hash = 0x9e3779b97f4a7c15ull ^ (uint64_t)len;
+  while (len >= 8u) {
+    uint64_t word;
+    memcpy(&word, value, sizeof(word));
+    hash ^= word;
+    hash *= 0xbf58476d1ce4e5b9ull;
+    hash ^= hash >> 29;
+    value += 8u;
+    len -= 8u;
   }
-  return hash;
+  uint64_t tail = 0;
+  for (uint32_t i = 0; i < len; i++) {
+    tail |= (uint64_t)(unsigned char)value[i] << (i * 8u);
+  }
+  hash ^= tail;
+  hash ^= hash >> 30;
+  hash *= 0x94d049bb133111ebull;
+  hash ^= hash >> 31;
+  return (uint32_t)hash ^ (uint32_t)(hash >> 32);
 }
 
-static int read_text(napi_env env, napi_value value, text_view *view) {
-  size_t text_len = 0;
-  if (napi_get_value_string_utf16(env, value, NULL, 0, &text_len) != napi_ok ||
-      text_len > UINT32_MAX) {
-    return 0;
-  }
-  uint16_t *text = (uint16_t *)malloc((text_len + 1u) * sizeof(uint16_t));
-  if (text == NULL) return 0;
-  size_t copied = 0;
-  if (napi_get_value_string_utf16(
-          env, value, (char16_t *)text, text_len + 1u, &copied) != napi_ok) {
-    free(text);
-    return 0;
-  }
-  text[copied] = 0;
-
+static int index_text(text_view *view, size_t copied) {
+  const char *text = view->text;
   uint32_t count = 0;
   for (size_t i = 0; i < copied; i++) if (text[i] == '\n') count++;
   if (copied > 0 && text[copied - 1] != '\n') count++;
   if (count > INT32_MAX) {
-    free(text);
     return 0;
   }
 
   line_span *lines = (line_span *)malloc((size_t)count * sizeof(line_span));
   int32_t *ids = (int32_t *)malloc((size_t)count * sizeof(int32_t));
   if ((count > 0 && lines == NULL) || (count > 0 && ids == NULL)) {
-    free(text);
     free(lines);
     free(ids);
     return 0;
@@ -209,17 +231,38 @@ static int read_text(napi_env env, napi_value value, text_view *view) {
     line++;
   }
   if (line != count) {
-    free(text);
     free(lines);
     free(ids);
     return 0;
   }
 
-  view->text = text;
   view->text_len = copied;
   view->lines = lines;
   view->line_count = (int32_t)count;
   view->ids = ids;
+  return 1;
+}
+
+static int read_text(napi_env env, napi_value value, text_view *view) {
+  size_t text_len = 0;
+  if (napi_get_value_string_latin1(env, value, NULL, 0, &text_len) != napi_ok ||
+      text_len > UINT32_MAX) {
+    return 0;
+  }
+  char *text = (char *)malloc(text_len + 1u);
+  if (text == NULL) return 0;
+  size_t copied = 0;
+  if (napi_get_value_string_latin1(
+          env, value, text, text_len + 1u, &copied) != napi_ok) {
+    free(text);
+    return 0;
+  }
+  text[copied] = 0;
+  view->text = text;
+  if (!index_text(view, copied)) {
+    free_text(view);
+    return 0;
+  }
   return 1;
 }
 
@@ -457,8 +500,8 @@ static int build_centers(
   int32_t *chosen_old = NULL;
   int32_t *chosen_new = NULL;
   anchor_span *anchors = NULL;
-  const int32_t minimum = 16;
-  const int32_t trim = 2;
+  const int32_t minimum = ANCHOR_MIN;
+  const int32_t trim = ANCHOR_TRIM;
 
   const size_t id_count = (size_t)(id_limit > 0 ? id_limit : 1);
   const size_t pair_cap = (size_t)old_len + (size_t)new_len + 1u;
@@ -637,7 +680,7 @@ static int banded_backtrack(
   const int32_t edit_count = center_count - 1;
   if (edit_count < 0) return 0;
 
-  size_t state_count = (size_t)(edit_count + 1) * 5u;
+  size_t state_count = (size_t)(edit_count + 1) * BAND_STATES;
   int32_t *trace_x = (int32_t *)malloc(state_count * sizeof(int32_t));
   int32_t *trace_k = (int32_t *)malloc(state_count * sizeof(int32_t));
   int8_t *trace_previous = (int8_t *)malloc(state_count);
@@ -663,28 +706,29 @@ static int banded_backtrack(
   trace_previous[0] = -1;
   trace_operation[0] = -1;
 
-  int32_t previous_k[5] = {0, 0, 0, 0, 0};
-  int32_t previous_x[5] = {x, UNREACHABLE, UNREACHABLE, UNREACHABLE, UNREACHABLE};
+  int32_t previous_k[BAND_STATES] = {0};
+  int32_t previous_x[BAND_STATES] = {0};
+  previous_x[0] = x;
+  for (int32_t slot = 1; slot < BAND_STATES; slot++) {
+    previous_x[slot] = UNREACHABLE;
+  }
   int32_t previous_count = 1;
   int32_t end_slot = -1;
   for (int32_t d = 1; d <= edit_count; d++) {
     int32_t center = centers[d];
-    int32_t low = center > -d ? center - 4 : -d;
-    int32_t high = center < d ? center + 4 : d;
+    int32_t low = center - BAND_RADIUS > -d ? center - BAND_RADIUS : -d;
+    int32_t high = center + BAND_RADIUS < d ? center + BAND_RADIUS : d;
     if (((low ^ d) & 1) != 0) low++;
     if (((high ^ d) & 1) != 0) high--;
 
-    int32_t current_k[5] = {0, 0, 0, 0, 0};
-    int32_t current_x[5] = {
-      UNREACHABLE,
-      UNREACHABLE,
-      UNREACHABLE,
-      UNREACHABLE,
-      UNREACHABLE,
-    };
+    int32_t current_k[BAND_STATES] = {0};
+    int32_t current_x[BAND_STATES] = {0};
+    for (int32_t slot = 0; slot < BAND_STATES; slot++) {
+      current_x[slot] = UNREACHABLE;
+    }
     int32_t current_count = 0;
     end_slot = -1;
-    for (int32_t k = low; k <= high && current_count < 5; k += 2) {
+    for (int32_t k = low; k <= high && current_count < BAND_STATES; k += 2) {
       int32_t remove_x = UNREACHABLE;
       int32_t add_x = UNREACHABLE;
       int8_t remove_slot = -1;
@@ -710,7 +754,7 @@ static int banded_backtrack(
              old_ids[point + 1] == new_ids[point - k + 1]) {
         point++;
       }
-      size_t trace_at = (size_t)d * 5u + (size_t)current_count;
+      size_t trace_at = (size_t)d * BAND_STATES + (size_t)current_count;
       trace_x[trace_at] = point;
       trace_k[trace_at] = k;
       trace_previous[trace_at] = deletion ? remove_slot : add_slot;
@@ -760,7 +804,7 @@ static int banded_backtrack(
   int32_t d = edit_count;
   int32_t slot = end_slot;
   while (d > 0) {
-    size_t trace_at = (size_t)d * 5u + (size_t)slot;
+    size_t trace_at = (size_t)d * BAND_STATES + (size_t)slot;
     int8_t previous_slot = trace_previous[trace_at];
     int kind = trace_operation[trace_at];
     if (previous_slot < 0) {
@@ -773,7 +817,7 @@ static int banded_backtrack(
       free(trace_operation);
       return -1;
     }
-    size_t previous_at = (size_t)(d - 1) * 5u + (size_t)previous_slot;
+    size_t previous_at = (size_t)(d - 1) * BAND_STATES + (size_t)previous_slot;
     int32_t before = kind == DELETE ? trace_x[previous_at] + 1 : trace_x[previous_at];
     int32_t snake = trace_x[trace_at] - before;
     if (snake > 0) {
@@ -885,7 +929,7 @@ static int anchored_runs(
 
 static int output_init(output_buffer *out, size_t wanted) {
   if (wanted < 1024u) wanted = 1024u;
-  out->data = (uint16_t *)malloc(wanted * sizeof(uint16_t));
+  out->data = (char *)malloc(wanted);
   if (out->data == NULL) return 0;
   out->cap = wanted;
   out->len = 0;
@@ -901,7 +945,7 @@ static int output_reserve(output_buffer *out, size_t extra) {
     if (next > SIZE_MAX / 2u) return 0;
     next *= 2u;
   }
-  uint16_t *p = (uint16_t *)realloc(out->data, next * sizeof(uint16_t));
+  char *p = (char *)realloc(out->data, next);
   if (p == NULL) return 0;
   out->data = p;
   out->cap = next;
@@ -910,21 +954,21 @@ static int output_reserve(output_buffer *out, size_t extra) {
 
 static int output_ascii(output_buffer *out, const char *text, size_t len) {
   if (!output_reserve(out, len)) return 0;
-  for (size_t i = 0; i < len; i++) out->data[out->len + i] = (uint16_t)(unsigned char)text[i];
+  memcpy(out->data + out->len, text, len);
   out->len += len;
   return 1;
 }
 
-static int output_char(output_buffer *out, uint16_t value) {
+static int output_char(output_buffer *out, char value) {
   if (!output_reserve(out, 1u)) return 0;
   out->data[out->len++] = value;
   return 1;
 }
 
-static int output_utf16(output_buffer *out, const uint16_t *text, size_t len) {
+static int output_bytes(output_buffer *out, const char *text, size_t len) {
   if (len == 0) return 1;
   if (!output_reserve(out, len)) return 0;
-  memcpy(out->data + out->len, text, len * sizeof(uint16_t));
+  memcpy(out->data + out->len, text, len);
   out->len += len;
   return 1;
 }
@@ -957,10 +1001,10 @@ static int output_header(
   return output_ascii(out, text, (size_t)len);
 }
 
-static int write_line(output_buffer *out, uint16_t op, const text_view *view, int32_t index) {
+static int write_line(output_buffer *out, char op, const text_view *view, int32_t index) {
   const line_span *line = &view->lines[index];
   if (!output_char(out, op) ||
-      !output_utf16(out, view->text + line->start, line->len)) {
+      !output_bytes(out, view->text + line->start, line->len)) {
     return 0;
   }
   if (line->len == 0 || view->text[line->start + line->len - 1] != '\n') {
@@ -1108,14 +1152,35 @@ static int run_native(
   int ok = 0;
 #ifdef PROFILE
   clock_t profile_start = clock();
+  clock_t profile_read_old = profile_start;
+  clock_t profile_read_new = profile_start;
+  clock_t profile_intern_init = profile_start;
+  clock_t profile_intern_old = profile_start;
+  intern_probes = 0;
+  intern_compares = 0;
 #endif
 
+#ifdef PROFILE
+  clock_t profile_read_old_start = clock();
+#endif
   if (!read_text(env, old_value, &old_view)) goto done;
   if (!read_text(env, new_value, &new_view)) goto done;
+#ifdef PROFILE
+  profile_read_old = clock();
+  profile_read_new = profile_read_old;
+  profile_intern_init = profile_read_old;
+  profile_intern_old = profile_read_old;
+#endif
   const uint32_t line_limit =
       (uint32_t)(old_view.line_count + new_view.line_count + 1);
   if (!intern_init(&table, line_limit)) goto done;
+#ifdef PROFILE
+  profile_intern_init = clock();
+#endif
   if (!assign_line_ids(&old_view, &table)) goto done;
+#ifdef PROFILE
+  profile_intern_old = clock();
+#endif
   if (!assign_line_ids(&new_view, &table)) goto done;
 #ifdef PROFILE
   clock_t profile_parse = clock();
@@ -1147,9 +1212,19 @@ static int run_native(
       (double)(profile_diff - profile_parse) / CLOCKS_PER_SEC * 1000.0,
       (double)(profile_patch - profile_diff) / CLOCKS_PER_SEC * 1000.0,
       (double)(profile_patch - profile_start) / CLOCKS_PER_SEC * 1000.0);
+  fprintf(
+      stderr,
+      "parse detail read=%.3f init=%.3f intern=%.3f\n",
+      (double)(profile_read_new - profile_read_old_start) / CLOCKS_PER_SEC * 1000.0,
+      (double)(profile_intern_init - profile_read_new) / CLOCKS_PER_SEC * 1000.0,
+      (double)(profile_parse - profile_read_new) / CLOCKS_PER_SEC * 1000.0);
+  fprintf(
+      stderr,
+      "intern probes=%llu compares=%llu\n",
+      (unsigned long long)intern_probes,
+      (unsigned long long)intern_compares);
 #endif
-  if (napi_create_string_utf16(
-          env, (const char16_t *)out.data, out.len, result) != napi_ok) {
+  if (napi_create_string_latin1(env, out.data, out.len, result) != napi_ok) {
     goto done;
   }
   ok = 1;
@@ -1175,8 +1250,8 @@ static napi_value native_patch_mode(
   }
   size_t old_len = 0;
   size_t new_len = 0;
-  if (napi_get_value_string_utf16(env, argv[0], NULL, 0, &old_len) != napi_ok ||
-      napi_get_value_string_utf16(env, argv[1], NULL, 0, &new_len) != napi_ok) {
+  if (napi_get_value_string_latin1(env, argv[0], NULL, 0, &old_len) != napi_ok ||
+      napi_get_value_string_latin1(env, argv[1], NULL, 0, &new_len) != napi_ok) {
     napi_throw_type_error(env, NULL, "diffPatch takes two strings");
     return NULL;
   }

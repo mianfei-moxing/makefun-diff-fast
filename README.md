@@ -26,7 +26,7 @@ to the output directory.
 
 The practice output matches the house baseline byte for byte. The native fast
 path and full exact path were also checked against the reference WASM core over
-200 generated cases covering CRLF, missing final newlines, repeated lines, moved
+400 generated cases covering CRLF, missing final newlines, repeated lines, moved
 blocks, swaps, and Myers tie-break cases.
 
 ## Build
