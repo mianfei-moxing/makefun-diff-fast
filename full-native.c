@@ -1,5 +1,5 @@
 #include <node_api.h>
-#include <nmmintrin.h>
+#include <immintrin.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -131,8 +131,7 @@ static int allocate_power_of_two(uint32_t wanted, uint32_t *out) {
 
 static int intern_init(intern_table *table, uint32_t line_limit) {
   uint32_t wanted;
-  if (line_limit > UINT32_MAX / 2u) return 0;
-  wanted = line_limit * 2u + 1u;
+  wanted = line_limit;
   if (!allocate_power_of_two(wanted, &table->cap)) return 0;
   table->slots = calloc((size_t)table->cap, sizeof(*table->slots));
   table->rep_start = (uint32_t *)malloc((size_t)line_limit * sizeof(uint32_t));
@@ -287,6 +286,16 @@ static int read_text(napi_env env, napi_value value, text_view *view) {
   return 1;
 }
 
+static inline uint32_t json_special_mask(const char *text) {
+  const __m256i chunk =
+      _mm256_loadu_si256((const __m256i *)(const void *)text);
+  const __m256i quotes =
+      _mm256_cmpeq_epi8(chunk, _mm256_set1_epi8('"'));
+  const __m256i slashes =
+      _mm256_cmpeq_epi8(chunk, _mm256_set1_epi8('\\'));
+  return (uint32_t)_mm256_movemask_epi8(_mm256_or_si256(quotes, slashes));
+}
+
 static int index_json_text(
     char *source,
     size_t source_len,
@@ -299,7 +308,16 @@ static int index_json_text(
   size_t count = 0;
   size_t line_start = 0;
   size_t at = 0;
-  while (at < source_len) {
+  for (;;) {
+    while (at + 32u <= source_len) {
+      const uint32_t special = json_special_mask(source + at);
+      if (special != 0) {
+        at += (size_t)__builtin_ctz(special);
+        break;
+      }
+      at += 32u;
+    }
+    if (at >= source_len) break;
     const char value = source[at];
     if (value == '"') {
       break;
@@ -643,15 +661,11 @@ static int build_centers(
     int32_t *centers,
     int32_t *center_count) {
   int ok = 0;
-  int32_t *old_pos = NULL;
-  int32_t *new_pos = NULL;
-  int32_t *pair_old = NULL;
-  int32_t *pair_new = NULL;
+  uint64_t *positions = NULL;
+  uint32_t *pairs = NULL;
   int32_t *previous = NULL;
   int32_t *tail_value = NULL;
   int32_t *tail_pair = NULL;
-  int32_t *chosen_old = NULL;
-  int32_t *chosen_new = NULL;
   anchor_span *anchors = NULL;
   const int32_t minimum = ANCHOR_MIN;
   const int32_t trim = ANCHOR_TRIM;
@@ -661,33 +675,30 @@ static int build_centers(
 
   const size_t id_count = (size_t)(id_limit > 0 ? id_limit : 1);
   const size_t pair_cap = (size_t)old_len + (size_t)new_len + 1u;
-  old_pos = (int32_t *)malloc(id_count * sizeof(int32_t));
-  new_pos = (int32_t *)malloc(id_count * sizeof(int32_t));
-  pair_old = (int32_t *)malloc(pair_cap * sizeof(int32_t));
-  pair_new = (int32_t *)malloc(pair_cap * sizeof(int32_t));
+  positions = (uint64_t *)calloc(id_count, sizeof(uint64_t));
+  pairs = (uint32_t *)malloc(pair_cap * sizeof(uint32_t));
   previous = (int32_t *)malloc(pair_cap * sizeof(int32_t));
   tail_value = (int32_t *)malloc(pair_cap * sizeof(int32_t));
   tail_pair = (int32_t *)malloc(pair_cap * sizeof(int32_t));
-  chosen_old = (int32_t *)malloc(pair_cap * sizeof(int32_t));
-  chosen_new = (int32_t *)malloc(pair_cap * sizeof(int32_t));
   anchors = (anchor_span *)malloc(pair_cap * sizeof(anchor_span));
-  if (old_pos == NULL || new_pos == NULL || pair_old == NULL || pair_new == NULL ||
-      previous == NULL || tail_value == NULL || tail_pair == NULL ||
-      chosen_old == NULL || chosen_new == NULL || anchors == NULL) {
+  if (positions == NULL || pairs == NULL || previous == NULL ||
+      tail_value == NULL || tail_pair == NULL || anchors == NULL) {
     goto done;
   }
 
-  for (int32_t id = 0; id < id_limit; id++) {
-    old_pos[id] = -1;
-    new_pos[id] = -1;
-  }
   for (int32_t i = 0; i < old_len; i++) {
     int32_t id = old_ids[i];
-    old_pos[id] = old_pos[id] == -1 ? i : -2;
+    uint64_t packed = positions[id];
+    uint32_t old_pos = (uint32_t)packed;
+    old_pos = old_pos == 0 ? (uint32_t)i + 1u : UINT32_MAX;
+    positions[id] = (packed & 0xffffffff00000000ull) | old_pos;
   }
   for (int32_t i = 0; i < new_len; i++) {
     int32_t id = new_ids[i];
-    new_pos[id] = new_pos[id] == -1 ? i : -2;
+    uint64_t packed = positions[id];
+    uint32_t new_pos = (uint32_t)(packed >> 32);
+    new_pos = new_pos == 0 ? (uint32_t)i + 1u : UINT32_MAX;
+    positions[id] = ((uint64_t)new_pos << 32) | (uint32_t)packed;
   }
 #ifdef PROFILE
   clock_t profile_maps = clock();
@@ -696,10 +707,12 @@ static int build_centers(
   int32_t pair_count = 0;
   for (int32_t i = 0; i < new_len; i++) {
     int32_t id = new_ids[i];
-    if (old_pos[id] >= 0 && new_pos[id] >= 0) {
-      pair_old[pair_count] = old_pos[id];
-      pair_new[pair_count] = i;
-      pair_count++;
+    uint64_t packed = positions[id];
+    uint32_t old_pos = (uint32_t)packed;
+    uint32_t new_pos = (uint32_t)(packed >> 32);
+    if (old_pos != 0 && old_pos != UINT32_MAX &&
+        new_pos != 0 && new_pos != UINT32_MAX) {
+      pairs[pair_count++] = ((uint32_t)i << 16) | (old_pos - 1u);
     }
   }
   if (pair_count == 0) {
@@ -714,7 +727,7 @@ static int build_centers(
 
   int32_t lis_len = 0;
   for (int32_t p = 0; p < pair_count; p++) {
-    int32_t value = pair_old[p];
+    int32_t value = (int32_t)(pairs[p] & 0xffffu);
     int32_t low = 0;
     int32_t high = lis_len;
     while (low < high) {
@@ -733,8 +746,7 @@ static int build_centers(
 
   int32_t pair = tail_pair[lis_len - 1];
   for (int32_t at = lis_len - 1; at >= 0; at--) {
-    chosen_old[at] = pair_old[pair];
-    chosen_new[at] = pair_new[pair];
+    tail_pair[at] = pair;
     pair = previous[pair];
   }
 
@@ -744,14 +756,18 @@ static int build_centers(
     int32_t end = start + 1;
     while (
       end < lis_len &&
-      chosen_old[end] == chosen_old[end - 1] + 1 &&
-      chosen_new[end] == chosen_new[end - 1] + 1
+      (int32_t)(pairs[tail_pair[end]] & 0xffffu) ==
+          (int32_t)(pairs[tail_pair[end - 1]] & 0xffffu) + 1 &&
+      (int32_t)(pairs[tail_pair[end]] >> 16) ==
+          (int32_t)(pairs[tail_pair[end - 1]] >> 16) + 1
     ) {
       end++;
     }
     if (end - start >= minimum) {
-      anchors[anchor_count].old_pos = chosen_old[start + trim];
-      anchors[anchor_count].new_pos = chosen_new[start + trim];
+      anchors[anchor_count].old_pos =
+          (int32_t)(pairs[tail_pair[start + trim]] & 0xffffu);
+      anchors[anchor_count].new_pos =
+          (int32_t)(pairs[tail_pair[start + trim]] >> 16);
       anchors[anchor_count].len = end - start - 2 * trim;
       anchor_count++;
     }
@@ -829,15 +845,11 @@ static int build_centers(
   ok = 1;
 
 done:
-  free(old_pos);
-  free(new_pos);
-  free(pair_old);
-  free(pair_new);
+  free(positions);
+  free(pairs);
   free(previous);
   free(tail_value);
   free(tail_pair);
-  free(chosen_old);
-  free(chosen_new);
   free(anchors);
   return ok;
 }
@@ -1183,18 +1195,18 @@ static int write_line(
     int32_t index,
     int json) {
   const line_span *line = &view->lines[index];
-  if (!output_char(out, op) ||
-      !output_bytes(out, view->text + line->start, line->len)) {
-    return 0;
+  const size_t marker_len = line->has_newline ? 0u : (json ? 5u : 3u);
+  if (!output_reserve(out, 1u + line->len + marker_len)) return 0;
+  char *write = out->data + out->len;
+  *write++ = op;
+  memcpy(write, view->text + line->start, line->len);
+  write += line->len;
+  if (marker_len > 0) {
+    const char *marker = json ? "\\n%\\n" : "\n%\n";
+    memcpy(write, marker, marker_len);
+    write += marker_len;
   }
-  if (!line->has_newline) {
-    if (!output_ascii(
-            out,
-            json ? "\\n%\\n" : "\n%\n",
-            json ? 5u : 3u)) {
-      return 0;
-    }
-  }
+  out->len = (size_t)(write - out->data);
   return 1;
 }
 
@@ -1443,6 +1455,9 @@ static int run_text_pair(
   intern_table table = {0};
   workspace work = {0};
   int ok = 0;
+#ifdef PROFILE
+  clock_t profile_start = clock();
+#endif
 
 #ifdef RUNNER_DEBUG
   fprintf(
@@ -1456,6 +1471,9 @@ static int run_text_pair(
   if (!intern_init(&table, line_limit)) goto done;
   if (!assign_indexed_ids(old_view, &table)) goto done;
   if (!assign_indexed_ids(new_view, &table)) goto done;
+#ifdef PROFILE
+  clock_t profile_intern = clock();
+#endif
 #ifdef RUNNER_DEBUG
   fprintf(stderr, "pair interned ids=%u\n", table.used);
 #endif
@@ -1480,6 +1498,9 @@ static int run_text_pair(
         &work);
   }
   if (run_count < 0) goto done;
+#ifdef PROFILE
+  clock_t profile_diff = clock();
+#endif
 #ifdef RUNNER_DEBUG
   fprintf(stderr, "pair runs=%d\n", run_count);
 #endif
@@ -1501,6 +1522,16 @@ static int run_text_pair(
     goto done;
   }
   if (!output_char(out, '"')) goto done;
+#ifdef PROFILE
+  clock_t profile_patch = clock();
+  fprintf(
+      stderr,
+      "pair profile intern=%.3f diff=%.3f patch=%.3f total=%.3f\n",
+      (double)(profile_intern - profile_start) / CLOCKS_PER_SEC * 1000.0,
+      (double)(profile_diff - profile_intern) / CLOCKS_PER_SEC * 1000.0,
+      (double)(profile_patch - profile_diff) / CLOCKS_PER_SEC * 1000.0,
+      (double)(profile_patch - profile_start) / CLOCKS_PER_SEC * 1000.0);
+#endif
 #ifdef RUNNER_DEBUG
   fprintf(stderr, "pair patch=%zu\n", out->len);
 #endif
@@ -1575,7 +1606,17 @@ static int run_cases_file(
   int ok = 0;
   const char old_key[] = "\"old\":\"";
   const char new_key[] = "\"new\":\"";
+#ifdef PROFILE
+  clock_t runner_start = clock();
+  double profile_index_old = 0;
+  double profile_index_new = 0;
+  double profile_pairs = 0;
+  double profile_join = 0;
+#endif
   if (!read_whole_file(input_path, &source, &source_len)) return 0;
+#ifdef PROFILE
+  clock_t runner_read = clock();
+#endif
   if (!output_init(&json, source_len / 3u + 1024u)) goto done;
   if (!output_char(&json, '[')) goto done;
 
@@ -1592,6 +1633,9 @@ static int run_cases_file(
     char *old_text = (char *)old_at + sizeof(old_key) - 1u;
     text_view old_view = {0};
     const char *old_after = NULL;
+#ifdef PROFILE
+    clock_t index_old_start = clock();
+#endif
     if (!index_json_text(
             old_text,
             (size_t)(end - old_text),
@@ -1608,9 +1652,17 @@ static int run_cases_file(
       free_indexed_text(&old_view);
       goto done;
     }
+#ifdef PROFILE
+    clock_t index_old_end = clock();
+    profile_index_old +=
+        (double)(index_old_end - index_old_start) / CLOCKS_PER_SEC * 1000.0;
+#endif
     char *new_text = (char *)new_at + sizeof(new_key) - 1u;
     text_view new_view = {0};
     const char *new_after = NULL;
+#ifdef PROFILE
+    clock_t index_new_start = clock();
+#endif
     if (!index_json_text(
             new_text,
             (size_t)(end - new_text),
@@ -1619,17 +1671,29 @@ static int run_cases_file(
       free_indexed_text(&old_view);
       goto done;
     }
+#ifdef PROFILE
+    clock_t index_new_end = clock();
+    profile_index_new +=
+        (double)(index_new_end - index_new_start) / CLOCKS_PER_SEC * 1000.0;
+#endif
 #ifdef RUNNER_DEBUG
     fprintf(stderr, "runner new=%d\n", new_view.line_count);
 #endif
 
     output_buffer patch = {0};
+#ifdef PROFILE
+    clock_t pair_start = clock();
+#endif
     if (!run_text_pair(&old_view, &new_view, &patch)) {
       free_indexed_text(&old_view);
       free_indexed_text(&new_view);
       free(patch.data);
       goto done;
     }
+#ifdef PROFILE
+    profile_pairs +=
+        (double)(clock() - pair_start) / CLOCKS_PER_SEC * 1000.0;
+#endif
     free_indexed_text(&old_view);
     free_indexed_text(&new_view);
 #ifdef RUNNER_DEBUG
@@ -1640,10 +1704,17 @@ static int run_cases_file(
       goto done;
     }
     first = 0;
+#ifdef PROFILE
+    clock_t join_start = clock();
+#endif
     if (!output_bytes(&json, patch.data, patch.len)) {
       free(patch.data);
       goto done;
     }
+#ifdef PROFILE
+    profile_join +=
+        (double)(clock() - join_start) / CLOCKS_PER_SEC * 1000.0;
+#endif
     free(patch.data);
     cursor = new_after;
 #ifdef RUNNER_DEBUG
@@ -1652,6 +1723,20 @@ static int run_cases_file(
   }
   if (!output_char(&json, ']')) goto done;
   if (!write_whole_file(output_path, json.data, json.len)) goto done;
+#ifdef PROFILE
+  clock_t runner_done = clock();
+  fprintf(
+      stderr,
+      "runner profile read=%.3f indexes=%.3f pairs=%.3f join=%.3f write=%.3f total=%.3f bytes=%zu\n",
+      (double)(runner_read - runner_start) / CLOCKS_PER_SEC * 1000.0,
+      profile_index_old + profile_index_new,
+      profile_pairs,
+      profile_join,
+      (double)(runner_done - runner_read) / CLOCKS_PER_SEC * 1000.0 -
+          profile_index_old - profile_index_new - profile_pairs - profile_join,
+      (double)(runner_done - runner_start) / CLOCKS_PER_SEC * 1000.0,
+      json.len);
+#endif
   ok = 1;
 
 done:
