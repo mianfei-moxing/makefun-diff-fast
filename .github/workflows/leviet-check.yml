@@ -1,4 +1,4 @@
-name: Check LeViet native
+name: Compare native finalists
 
 on:
   push:
@@ -9,30 +9,37 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22.23.4"
-      - name: Fetch competition kit
+      - name: Fetch competition kit and finalists
         run: |
+          set -euo pipefail
           mkdir -p /tmp/kit
           cd /tmp/kit
           curl -fsSL "https://make.fun/c/diff-speed-01-run-20261126/kit" | tar xz
-      - name: Fetch LeViet native entry
-        run: |
-          mkdir -p /tmp/leviet
+
+          mkdir -p /tmp/leviet /tmp/adhitya /tmp/bumz
           curl -fsSL "https://codeload.github.com/LeVietXuanKG/diff-speed-01-20261126/tar.gz/f9542fe65996d5e46dea8c6fa426f39a27f9a2e8" |
             tar xz -C /tmp/leviet --strip-components=1
-          sha256sum /tmp/leviet/d.node
-      - name: Validate generated seeds
+          curl -fsSL "https://codeload.github.com/AdhityaSar/diff-speed-20261126-entry/tar.gz/bcf6492c47a9a1085f069d0c77de8a55e8827800" |
+            tar xz -C /tmp/adhitya --strip-components=1
+          curl -fsSL "https://codeload.github.com/NubbiesSec1337/diff-speed-simd-wasm/tar.gz/fbb14aaa4c8c5b798a262ef35d5d29f1b43d454a" |
+            tar xz -C /tmp/bumz --strip-components=1
+
+          sha256sum /tmp/leviet/d.node /tmp/adhitya/d.node /tmp/bumz/d.node
+      - name: Validate 100 generated seeds
         run: |
           set -euo pipefail
           KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
           sudo mkdir -p /input /output
           sudo chown "$(id -u):$(id -g)" /input /output
-          for n in $(seq 1000 1099); do
+
+          entries=(leviet adhitya bumz)
+          for n in $(seq 1200 1299); do
             seed="$(printf '%064x' "$n")"
             rm -rf /tmp/gen-input /tmp/gen-output
             mkdir -p /tmp/gen-input
@@ -40,22 +47,10 @@ jobs:
             MAKEFUN_INPUT_DIR=/tmp/gen-input MAKEFUN_OUTPUT_DIR=/tmp/gen-output \
               node "$KIT_DIR/program/generator/draw.ts"
             cp /tmp/gen-output/input/cases.json /input/cases.json
-            rm -f /output/answers.json
-            node /tmp/leviet/main.ts
-            node -e '
-              const fs = require("node:fs");
-              const answers = JSON.parse(fs.readFileSync("/output/answers.json", "utf8"));
-              const expected = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-              if (answers.length !== expected.cases.length) throw new Error("answer count");
-              for (let i = 0; i < answers.length; i++) {
-                if (answers[i] !== expected.cases[i].output) {
-                  throw new Error(`seed ${process.argv[2]} case ${i} differs`);
-                }
-              }
-            ' /tmp/gen-output/reference/expected.json "$n"
-            for native in leviet-os.node leviet-o3.node; do
+
+            for entry in "${entries[@]}"; do
               rm -f /output/answers.json
-              MAKEFUN_NATIVE="./$native" node bench/main.ts
+              node "/tmp/$entry/main.ts"
               node -e '
                 const fs = require("node:fs");
                 const answers = JSON.parse(fs.readFileSync("/output/answers.json", "utf8"));
@@ -63,30 +58,32 @@ jobs:
                 if (answers.length !== expected.cases.length) throw new Error("answer count");
                 for (let i = 0; i < answers.length; i++) {
                   if (answers[i] !== expected.cases[i].output) {
-                    throw new Error(`seed ${process.argv[2]} case ${i} differs`);
+                    throw new Error(`${process.argv[2]} seed ${process.argv[3]} case ${i} differs`);
                   }
                 }
-              ' /tmp/gen-output/reference/expected.json "$n"
+              ' /tmp/gen-output/reference/expected.json "$entry" "$n"
             done
             echo "seed $n: ok"
           done
-      - name: Compare practice CPU
+      - name: Compare practice output and CPU
         run: |
           set -euo pipefail
           KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
           cp "$KIT_DIR/practice/input/cases.json" /input/cases.json
+
+          reference=/tmp/mmap-answers.json
           rm -f /output/answers.json
-          MAKEFUN_NATIVE=./os.node node bench/main.ts
-          sha256sum /output/answers.json
-          cp /output/answers.json /tmp/os-answers.json
-          rm -f /output/answers.json
-          node /tmp/leviet/main.ts
-          sha256sum /output/answers.json
-          cmp /output/answers.json /tmp/os-answers.json
-          rm -f /output/answers.json
-          MAKEFUN_NATIVE=../leviet-os.node node bench/cjs/main.ts
-          sha256sum /output/answers.json
-          cmp /output/answers.json /tmp/os-answers.json
+          MAKEFUN_NATIVE="$GITHUB_WORKSPACE/bench/os.node" node "$GITHUB_WORKSPACE/bench/cjs/main.ts"
+          cp /output/answers.json "$reference"
+          sha256sum "$reference"
+
+          for entry in leviet adhitya bumz; do
+            rm -f /output/answers.json
+            node "/tmp/$entry/main.ts"
+            sha256sum /output/answers.json
+            cmp /output/answers.json "$reference"
+          done
+
           python3 - <<'PY'
           import os
           import resource
@@ -94,22 +91,15 @@ jobs:
           import subprocess
 
           entries = [
-              ("mmap_os", f"{os.environ['GITHUB_WORKSPACE']}/bench/main.ts", {
-                  "MAKEFUN_NATIVE": "./os.node",
+              ("mmap_os_cjs", f"{os.environ['GITHUB_WORKSPACE']}/bench/cjs/main.ts", {
+                  "MAKEFUN_NATIVE": f"{os.environ['GITHUB_WORKSPACE']}/bench/os.node",
               }),
-              ("leviet_gcc", "/tmp/leviet/main.ts", {}),
-              ("leviet_zig_os", f"{os.environ['GITHUB_WORKSPACE']}/bench/main.ts", {
-                  "MAKEFUN_NATIVE": "./leviet-os.node",
-              }),
-              ("leviet_zig_os_cjs", f"{os.environ['GITHUB_WORKSPACE']}/bench/cjs/main.ts", {
-                  "MAKEFUN_NATIVE": "../leviet-os.node",
-              }),
-              ("leviet_zig_o3", f"{os.environ['GITHUB_WORKSPACE']}/bench/main.ts", {
-                  "MAKEFUN_NATIVE": "./leviet-o3.node",
-              }),
+              ("leviet_cjs", "/tmp/leviet/main.ts", {}),
+              ("adhitya_native", "/tmp/adhitya/main.ts", {}),
+              ("bumz_native", "/tmp/bumz/main.ts", {}),
           ]
           values = {name: [] for name, _, _ in entries}
-          for round_index in range(60):
+          for round_index in range(100):
               order = entries[round_index % len(entries):] + entries[:round_index % len(entries)]
               for name, entry, extra_env in order:
                   try:
@@ -120,6 +110,8 @@ jobs:
                   subprocess.run(
                       ["node", entry],
                       check=True,
+                      stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL,
                       env={**os.environ, **extra_env},
                   )
                   after = resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -135,12 +127,19 @@ jobs:
 
           for name, _, _ in entries:
               ordered = sorted(values[name])
-              trimmed = ordered[10:-10]
+              trimmed = ordered[20:-20]
+              zero_tick = sum(int(value // 10_000) == 0 for value in ordered)
               print(
                   name,
                   "median_us",
                   round(statistics.median(ordered), 1),
                   "trimmed_mean_us",
                   round(statistics.mean(trimmed), 1),
+                  "min_us",
+                  round(ordered[0], 1),
+                  "zero_10ms_ticks",
+                  zero_tick,
+                  "of",
+                  len(ordered),
               )
           PY
