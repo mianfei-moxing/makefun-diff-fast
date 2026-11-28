@@ -1,3 +1,5 @@
+import { Buffer } from 'node:buffer';
+
 export const FORMAT = 'makefun-diff/1';
 
 export const CONTEXT = 3;
@@ -6,6 +8,24 @@ const KEEP = 0;
 const DELETE = 1;
 const INSERT = 2;
 const UNREACHABLE = -2;
+
+const WASM_BASE64 =
+  'AGFzbQEAAAABDQFgCH9/f39/f39/AX8DAgEABQYBAcAgwCAHEQIGbWVtb3J5AgAEZGlmZgAACsEJAb4JARt/QX8hD0F/IRACQANAIA9BAWogAkggEEEBaiADSHFFDQEgACAPQQFqQQJ0aigCACABIBBBAWpBAnRqKAIARw0BIA9BAWohDyAQQQFqIRAMAAsLIARBAmogBUkEQCAEIA9BAWo7AQAFQX8PCyAPQQFqIAJOIBBBAWogA05xBEBBAA8LIAIgA2ohIkF/IRVBASEIAkADQCAIICJKDQEgCEEBayAIbEECbSELIAggCEEBamxBAm0hDCAEIAxBAXQgCEEBakEBdGpqIAVLBEBBfw8LQQAhCQJAA0AgCSAISg0BIAlBAXQgCGshCkH//wMhDSAJQQBKBEAgBCALIAlBAWtqQQF0ai8BACEPIA9B//8DRwRAIA9BAWshDQsLQf//AyEOIAkgCEgEQCAEIAsgCWpBAXRqLwEAIQ8gD0H//wNHBEAgD0EBayEOCwtBfiETQX4hFCANQf//A0cgDUEBaiACSHEEQCANQQFqIRMLIA5B//8DRyAOIAprIANIcQRAIA4hFAsgE0F+RiAUQX5GcQRAIAQgDCAJakEBdGpB//8DOwEABSATIBQgEyAUThshDyAPIAprIRACQANAIA9BAWogAkggEEEBaiADSHFFDQEgACAPQQFqQQJ0aigCACABIBBBAWpBAnRqKAIARw0BIA9BAWohDyAQQQFqIRAMAAsLIAQgDCAJakEBdGogD0EBajsBACAPQQFqIAJOIBBBAWogA05xBEAgCCEVIAohFgwDCwsgCUEBaiEJDAALCyAVQQBOBEAMAgsgCEEBaiEIDAALCyAVQQBIBEBBfg8LIBUhCCAWIQpBACEcAkADQCAIQQBMDQEgCiAIakECbSEJIAhBAWsgCGxBAm0hCyAIIAhBAWpsQQJtIQxB//8DIQ0gCUEASgRAIAQgCyAJQQFrakEBdGovAQAhDyAPQf//A0cEQCAPQQFrIQ0LC0H//wMhDiAJIAhIBEAgBCALIAlqQQF0ai8BACEPIA9B//8DRwRAIA9BAWshDgsLQX4hE0F+IRQgDUH//wNHIA1BAWogAkhxBEAgDUEBaiETCyAOQf//A0cgDiAKayADSHEEQCAOIRQLQQFBAiATIBROGyEaIBMgFCATIBROGyEXIAQgDCAJakEBdGovAQBBAWshGCAYIBdrIRkgGUEASgRAIAYgHEECdGpBADYCACAGIBxBAWpBAnRqIBk2AgAgHEECaiEcCyAGIBxBAnRqIBo2AgAgBiAcQQFqQQJ0akEBNgIAIBxBAmohHCAKQQFrIApBAWogGkEBRhshCiAIQQFrIQgMAAsLIAQvAQBBAGohGSAZQQBKBEAgBiAcQQJ0akEANgIAIAYgHEEBakECdGogGTYCACAcQQJqIRwLIBxBAm0hHUEAIR4gHUEBayEfAkADQCAeIB9ODQEgBiAeQQF0QQJ0aigCACEgIAYgHkEBdEEBakECdGooAgAhISAGIB5BAXRBAnRqIAYgH0EBdEECdGooAgA2AgAgBiAeQQF0QQFqQQJ0aiAGIB9BAXRBAWpBAnRqKAIANgIAIAYgH0EBdEECdGogIDYCACAGIB9BAXRBAWpBAnRqICE2AgAgHkEBaiEeIB9BAWshHwwACwsgHQsA/gEEbmFtZQL2AQEAIwADb2xkAQNuZXcCAW4DAW0EBXRyYWNlBQh0cmFjZUVuZAYEcnVucwcHcnVuc0VuZAgBZAkDaWR4CgFrCwlwcmV2U3RhcnQMCHJvd1N0YXJ0DQdyZW1vdmVYDgRhZGRYDwF4EAF5EQljYW5SZW1vdmUSBmNhbkFkZBMKYnlEZWxldGlvbhQLYnlJbnNlcnRpb24VBGVuZEQWBGVuZEsXBmJlZm9yZRgFYWZ0ZXIZBmNvbW1vbhoEa2luZBsFY291bnQcA291dB0JcGFpckNvdW50HgFpHwFqIAd0bXBLaW5kIQh0bXBDb3VudCIHbWF4RWRpdA==';
+
+const OLD_PTR = 0;
+const NEW_PTR = 262144;
+const TRACE_PTR = 524288;
+const TRACE_END = 268435456;
+const RUNS_PTR = 268435456;
+const RUNS_END = 272629760;
+
+let wasm = null;
+try {
+  const module = new WebAssembly.Module(Buffer.from(WASM_BASE64, 'base64'));
+  wasm = new WebAssembly.Instance(module, {}).exports;
+} catch {
+  // The exact JavaScript search below is the fallback on a runtime without WebAssembly.
+}
 
 function internLines(text, ids, lineIds, lines) {
   let start = 0;
@@ -43,10 +63,40 @@ function extendSnake(x, k, oldIds, newIds, oldBase, newBase, oldLen, newLen) {
   return x;
 }
 
+function wasmEditRuns(oldIds, newIds, oldBase, newBase, oldLen, newLen) {
+  if (wasm === null || oldLen === 0 || newLen === 0) return null;
+  const memory = wasm.memory;
+  new Int32Array(memory.buffer, OLD_PTR, oldIds.length).set(oldIds);
+  new Int32Array(memory.buffer, NEW_PTR, newIds.length).set(newIds);
+  const count = wasm.diff(
+    OLD_PTR + oldBase * 4,
+    NEW_PTR + newBase * 4,
+    oldLen,
+    newLen,
+    TRACE_PTR,
+    TRACE_END,
+    RUNS_PTR,
+    RUNS_END,
+  );
+  if (count < 0) return null;
+  const encoded = new Int32Array(memory.buffer, RUNS_PTR, count * 2);
+  const runs = [];
+  for (let i = 0; i < encoded.length; i += 2) {
+    const kind = encoded[i];
+    const amount = encoded[i + 1];
+    const last = runs.length === 0 ? undefined : runs[runs.length - 1];
+    if (last !== undefined && last.kind === kind) last.count += amount;
+    else runs.push({ kind, count: amount });
+  }
+  return runs;
+}
+
 function editRuns(oldIds, newIds, oldBase, newBase, oldLen, newLen) {
   const initialX = extendSnake(-1, 0, oldIds, newIds, oldBase, newBase, oldLen, newLen);
   if (initialX + 1 >= oldLen && initialX + 1 >= newLen) return [];
 
+  // Row d holds only the d + 1 reachable diagonals, indexed by (k + d) / 2.
+  // The full 2 * d + 1 layout doubled both the work and the trace's memory.
   const trace = [new Int32Array([initialX])];
   const maxEdit = oldLen + newLen;
   let endEdit = -1;
@@ -54,32 +104,37 @@ function editRuns(oldIds, newIds, oldBase, newBase, oldLen, newLen) {
 
   for (let d = 1; d <= maxEdit; d++) {
     const previous = trace[d - 1];
-    const row = new Int32Array(2 * d + 1);
-    row.fill(UNREACHABLE);
+    const row = new Int32Array(d + 1);
     let reachedEnd = false;
 
-    for (let k = -d; k <= d; k += 2) {
-      const removeIndex = k + d - 2;
-      const addIndex = k + d;
-      const removeX = removeIndex >= 0 ? previous[removeIndex] : UNREACHABLE;
-      const addX = addIndex < previous.length ? previous[addIndex] : UNREACHABLE;
+    for (let index = 0; index <= d; index++) {
+      const k = 2 * index - d;
+      const removeX = index > 0 ? previous[index - 1] : UNREACHABLE;
+      const addX = index < d ? previous[index] : UNREACHABLE;
       const canRemove = removeX !== UNREACHABLE && removeX + 1 < oldLen;
       const canAdd = addX !== UNREACHABLE && addX - k < newLen;
-      if (!canRemove && !canAdd) continue;
+      if (!canRemove && !canAdd) {
+        row[index] = UNREACHABLE;
+        continue;
+      }
 
       const byDeletion = canRemove ? removeX + 1 : UNREACHABLE;
       const byInsertion = canAdd ? addX : UNREACHABLE;
-      const x = extendSnake(
-        byDeletion >= byInsertion ? byDeletion : byInsertion,
-        k,
-        oldIds,
-        newIds,
-        oldBase,
-        newBase,
-        oldLen,
-        newLen,
-      );
-      row[k + d] = x;
+      let x = byDeletion >= byInsertion ? byDeletion : byInsertion;
+      let y = x - k;
+      const oldAt = oldBase + x + 1;
+      const newAt = newBase + y + 1;
+      if (oldAt < oldBase + oldLen && newAt < newBase + newLen && oldIds[oldAt] === newIds[newAt]) {
+        do {
+          x++;
+          y++;
+        } while (
+          oldBase + x + 1 < oldBase + oldLen &&
+          newBase + y + 1 < newBase + newLen &&
+          oldIds[oldBase + x + 1] === newIds[newBase + y + 1]
+        );
+      }
+      row[index] = x;
       if (x + 1 >= oldLen && x - k + 1 >= newLen) {
         endEdit = d;
         endDiagonal = k;
@@ -97,17 +152,16 @@ function editRuns(oldIds, newIds, oldBase, newBase, oldLen, newLen) {
   let k = endDiagonal;
   while (d > 0) {
     const previous = trace[d - 1];
-    const removeIndex = k + d - 2;
-    const addIndex = k + d;
-    const removeX = removeIndex >= 0 ? previous[removeIndex] : UNREACHABLE;
-    const addX = addIndex < previous.length ? previous[addIndex] : UNREACHABLE;
+    const index = (k + d) >>> 1;
+    const removeX = index > 0 ? previous[index - 1] : UNREACHABLE;
+    const addX = index < d ? previous[index] : UNREACHABLE;
     const canRemove = removeX !== UNREACHABLE && removeX + 1 < oldLen;
     const canAdd = addX !== UNREACHABLE && addX - k < newLen;
     const byDeletion = canRemove ? removeX + 1 : UNREACHABLE;
     const byInsertion = canAdd ? addX : UNREACHABLE;
     const deletion = byDeletion >= byInsertion;
     const beforeSnake = deletion ? byDeletion : byInsertion;
-    const afterSnake = trace[d][k + d];
+    const afterSnake = trace[d][index];
     const common = afterSnake - beforeSnake;
     if (common > 0) reversed.push(KEEP, common);
     reversed.push(deletion ? DELETE : INSERT, 1);
@@ -160,7 +214,9 @@ export function diffPatch(input) {
 
   const runs = [];
   if (prefix > 0) runs.push({ kind: KEEP, count: prefix });
-  const middle = editRuns(oldIds, newIds, prefix, prefix, n - prefix - suffix, m - prefix - suffix);
+  const middle =
+    wasmEditRuns(oldIds, newIds, prefix, prefix, n - prefix - suffix, m - prefix - suffix) ??
+    editRuns(oldIds, newIds, prefix, prefix, n - prefix - suffix, m - prefix - suffix);
   for (let i = 0; i < middle.length; i++) runs.push(middle[i]);
   if (suffix > 0) runs.push({ kind: KEEP, count: suffix });
 
