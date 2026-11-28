@@ -28,9 +28,9 @@ jobs:
         run: |
           variants=(
             "best|-O2|-DUSE_MAP_SHARED -DUSE_INPUT_LAZY"
-            "batch4|-O2|-DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_SCAN_BATCH -DSCAN_BATCH=4"
-            "batch8|-O2|-DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_SCAN_BATCH"
-            "batch16|-O2|-DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_SCAN_BATCH -DSCAN_BATCH=16"
+            "outmap|-O2|-DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_OUTPUT_MMAP"
+            "lto|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY"
+            "outmaplto|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_OUTPUT_MMAP"
           )
           for variant in "${variants[@]}"; do
             IFS='|' read -r name opt extra <<< "$variant"
@@ -66,7 +66,7 @@ jobs:
           import statistics
           import subprocess
 
-          variants = ["best", "batch4", "batch8", "batch16"]
+          variants = ["best", "outmap", "lto", "outmaplto"]
           expected = "2009ac33d9bac5da22f5d97d0e39318ccd8efba1b2f37b4b6c18fa73f8120bb6"
 
           for name in variants:
@@ -91,7 +91,7 @@ jobs:
               print(name, "profile_median", [round(statistics.median(row[i] for row in profile), 1) for i in range(8)])
 
           values = {name: [] for name in variants}
-          for round_index in range(120):
+          for round_index in range(160):
               order = variants[round_index % len(variants):] + variants[:round_index % len(variants)]
               for name in order:
                   subprocess.run(["rm", "-f", "/output/answers.json"], check=True)
@@ -115,6 +115,6 @@ jobs:
                   "cpu_median_us",
                   round(statistics.median(ordered), 1),
                   "trimmed_mean_us",
-                  round(statistics.mean(ordered[24:-24]), 1),
+                  round(statistics.mean(ordered[32:-32]), 1),
               )
           PY
