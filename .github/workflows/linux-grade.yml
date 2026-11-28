@@ -46,17 +46,24 @@ jobs:
           done
       - name: Compare native CPU time
         run: |
-          mkdir -p /tmp/orig
+          mkdir -p /tmp/orig /tmp/mmap
           git archive 75e3c4b10312895f30cec9691e9b605874a38871 | tar -x -C /tmp/orig
+          git archive 20cdfc73c19816a6a00b57f5b768c35c5cb0d4f5 | tar -x -C /tmp/mmap
           python3 - <<'PY'
           import os
           import resource
           import statistics
           import subprocess
 
-          def measure(entry, rounds):
-              values = []
-              for _ in range(rounds):
+          entries = [
+              ("original", "/tmp/orig/main.ts"),
+              ("mmap", "/tmp/mmap/main.ts"),
+              ("bmi_popcnt", f"{os.environ['GITHUB_WORKSPACE']}/main.ts"),
+          ]
+          values = {name: [] for name, _ in entries}
+          for round_index in range(60):
+              order = entries[round_index % len(entries):] + entries[:round_index % len(entries)]
+              for name, entry in order:
                   try:
                       os.remove("/output/answers.json")
                   except FileNotFoundError:
@@ -64,23 +71,24 @@ jobs:
                   before = resource.getrusage(resource.RUSAGE_CHILDREN)
                   subprocess.run(["node", entry], check=True)
                   after = resource.getrusage(resource.RUSAGE_CHILDREN)
-                  values.append(
-                      round(
-                          (
-                              after.ru_utime
-                              - before.ru_utime
-                              + after.ru_stime
-                              - before.ru_stime
-                          )
-                          * 1_000_000
+                  values[name].append(
+                      (
+                          after.ru_utime
+                          - before.ru_utime
+                          + after.ru_stime
+                          - before.ru_stime
                       )
+                      * 1_000_000
                   )
-              return values
 
-          original = measure("/tmp/orig/main.ts", 40)
-          mapped = measure(f"{os.environ['GITHUB_WORKSPACE']}/main.ts", 40)
-          print("original_us", original)
-          print("mmap_us", mapped)
-          print("original_median_us", statistics.median(original))
-          print("mmap_median_us", statistics.median(mapped))
+          for name, _ in entries:
+              ordered = sorted(values[name])
+              trimmed = ordered[10:-10]
+              print(
+                  name,
+                  "median_us",
+                  round(statistics.median(ordered), 1),
+                  "trimmed_mean_us",
+                  round(statistics.mean(trimmed), 1),
+              )
           PY
