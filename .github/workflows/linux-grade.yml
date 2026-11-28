@@ -56,20 +56,29 @@ jobs:
           import subprocess
 
           entries = [
-              ("original", "/tmp/orig/main.ts"),
-              ("mmap", "/tmp/mmap/main.ts"),
-              ("bmi_popcnt", f"{os.environ['GITHUB_WORKSPACE']}/main.ts"),
+              ("original", "/tmp/orig/main.ts", {}),
+              ("mmap_o3", "/tmp/mmap/main.ts", {}),
+              ("mmap_os", f"{os.environ['GITHUB_WORKSPACE']}/bench/main.ts", {
+                  "MAKEFUN_NATIVE": "./os.node",
+              }),
+              ("mmap_no_unroll", f"{os.environ['GITHUB_WORKSPACE']}/bench/main.ts", {
+                  "MAKEFUN_NATIVE": "./no-unroll.node",
+              }),
           ]
-          values = {name: [] for name, _ in entries}
+          values = {name: [] for name, _, _ in entries}
           for round_index in range(60):
               order = entries[round_index % len(entries):] + entries[:round_index % len(entries)]
-              for name, entry in order:
+              for name, entry, extra_env in order:
                   try:
                       os.remove("/output/answers.json")
                   except FileNotFoundError:
                       pass
                   before = resource.getrusage(resource.RUSAGE_CHILDREN)
-                  subprocess.run(["node", entry], check=True)
+                  subprocess.run(
+                      ["node", entry],
+                      check=True,
+                      env={**os.environ, **extra_env},
+                  )
                   after = resource.getrusage(resource.RUSAGE_CHILDREN)
                   values[name].append(
                       (
@@ -81,7 +90,7 @@ jobs:
                       * 1_000_000
                   )
 
-          for name, _ in entries:
+          for name, _, _ in entries:
               ordered = sorted(values[name])
               trimmed = ordered[10:-10]
               print(
