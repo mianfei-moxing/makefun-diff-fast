@@ -1111,18 +1111,18 @@ static int64_t scan_old_avx2(uint32_t pos) {
   ScanBatch batch;
   batch.n = 0;
 #define ADD_OLD_LINE(START, LEN, IDX) do { \
-  uint32_t _len = (LEN); \
-  if (_len > 8) { \
+  uint32_t _alen = (LEN); \
+  if (_alen > 8) { \
     uint32_t _n = batch.n; \
     batch.off[_n] = (START); \
-    batch.len[_n] = _len; \
+    batch.len[_n] = _alen; \
     batch.idx[_n] = (IDX); \
-    batch.hash[_n] = hash32_ge8(base + (START), _len); \
+    batch.hash[_n] = hash32_ge8(base + (START), _alen); \
     batch.n = _n + 1; \
     if (__builtin_expect(batch.n == SCAN_BATCH, 0) && \
         __builtin_expect(flush_scan_batch(&batch, end) < 0, 0)) return -1; \
   } else { \
-    int _res; FAST_INTERN_A((START), _len, (IDX), _res); \
+    int _res; FAST_INTERN_A((START), _alen, (IDX), _res); \
     if (__builtin_expect(_res < 0, 0)) return -1; \
     arr_a[(IDX)] = (uint16_t)_res; \
   } \
