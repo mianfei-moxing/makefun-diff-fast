@@ -27,10 +27,10 @@ jobs:
       - name: Build profiled native entry
         run: |
           variants=(
-            "combo|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE"
-            "falloc|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE"
-            "buf512|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE -DOUT_CAP=524544"
-            "buf768|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE -DOUT_CAP=786688"
+            "win|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE"
+            "nosep|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE -Wl,-z,noseparate-code"
+            "ht17|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE -DHT_BITS=17"
+            "crc2|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE -DUSE_CRC2"
           )
           for variant in "${variants[@]}"; do
             IFS='|' read -r name opt extra <<< "$variant"
@@ -41,7 +41,7 @@ jobs:
               -fno-stack-protector -fno-plt -fno-asynchronous-unwind-tables \
               -fno-ident -fvisibility=hidden -w \
               -Wno-unknown-attributes -Wno-unused-label \
-              -Wl,--gc-sections,-z,now,-s -DOUT_CAP=261632 $extra \
+              -Wl,--gc-sections,-z,now,-s -DOUT_CAP=524544 $extra \
               src/leviet_native.c -o "d-$name.node"
             python3 -m ziglang cc \
               -target x86_64-linux-gnu \
@@ -50,7 +50,7 @@ jobs:
               -fno-stack-protector -fno-plt -fno-asynchronous-unwind-tables \
               -fno-ident -fvisibility=hidden -w \
               -Wno-unknown-attributes -Wno-unused-label \
-              -Wl,--gc-sections,-z,now -DOUT_CAP=261632 -DENABLE_PROF $extra \
+              -Wl,--gc-sections,-z,now -DOUT_CAP=524544 -DENABLE_PROF $extra \
               src/leviet_native.c -o "p-$name.node"
           done
       - name: Profile and benchmark variants
@@ -66,7 +66,7 @@ jobs:
           import statistics
           import subprocess
 
-          variants = ["combo", "falloc", "buf512", "buf768"]
+          variants = ["win", "nosep", "ht17", "crc2"]
           external = []
           expected = "2009ac33d9bac5da22f5d97d0e39318ccd8efba1b2f37b4b6c18fa73f8120bb6"
 
