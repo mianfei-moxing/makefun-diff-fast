@@ -1150,14 +1150,6 @@ static int output_char(output_buffer *out, char value) {
   return 1;
 }
 
-static int output_bytes(output_buffer *out, const char *text, size_t len) {
-  if (len == 0) return 1;
-  if (!output_reserve(out, len)) return 0;
-  memcpy(out->data + out->len, text, len);
-  out->len += len;
-  return 1;
-}
-
 static int output_fmt(output_buffer *out, const char *format, int a, int b, int c, int d) {
   char text[160];
   int len = snprintf(text, sizeof(text), format, a, b, c, d);
@@ -1505,10 +1497,6 @@ static int run_text_pair(
   fprintf(stderr, "pair runs=%d\n", run_count);
 #endif
 
-  const size_t wanted =
-      old_view->text_len + new_view->text_len +
-      4u * (size_t)(old_view->line_count + new_view->line_count) + 1024u;
-  if (!output_init(out, wanted)) goto done;
   if (!output_char(out, '"')) goto done;
   if (!make_patch(
           old_view,
@@ -1517,8 +1505,6 @@ static int run_text_pair(
           run_count,
           out,
           1)) {
-    free(out->data);
-    memset(out, 0, sizeof(*out));
     goto done;
   }
   if (!output_char(out, '"')) goto done;
@@ -1611,7 +1597,6 @@ static int run_cases_file(
   double profile_index_old = 0;
   double profile_index_new = 0;
   double profile_pairs = 0;
-  double profile_join = 0;
 #endif
   if (!read_whole_file(input_path, &source, &source_len)) return 0;
 #ifdef PROFILE
@@ -1680,14 +1665,19 @@ static int run_cases_file(
     fprintf(stderr, "runner new=%d\n", new_view.line_count);
 #endif
 
-    output_buffer patch = {0};
 #ifdef PROFILE
     clock_t pair_start = clock();
 #endif
-    if (!run_text_pair(&old_view, &new_view, &patch)) {
+    const size_t patch_start = json.len;
+    if (!first && !output_char(&json, ',')) {
       free_indexed_text(&old_view);
       free_indexed_text(&new_view);
-      free(patch.data);
+      goto done;
+    }
+    first = 0;
+    if (!run_text_pair(&old_view, &new_view, &json)) {
+      free_indexed_text(&old_view);
+      free_indexed_text(&new_view);
       goto done;
     }
 #ifdef PROFILE
@@ -1697,25 +1687,8 @@ static int run_cases_file(
     free_indexed_text(&old_view);
     free_indexed_text(&new_view);
 #ifdef RUNNER_DEBUG
-    fprintf(stderr, "runner patch=%zu\n", patch.len);
+    fprintf(stderr, "runner patch=%zu\n", json.len - patch_start);
 #endif
-    if (!first && !output_char(&json, ',')) {
-      free(patch.data);
-      goto done;
-    }
-    first = 0;
-#ifdef PROFILE
-    clock_t join_start = clock();
-#endif
-    if (!output_bytes(&json, patch.data, patch.len)) {
-      free(patch.data);
-      goto done;
-    }
-#ifdef PROFILE
-    profile_join +=
-        (double)(clock() - join_start) / CLOCKS_PER_SEC * 1000.0;
-#endif
-    free(patch.data);
     cursor = new_after;
 #ifdef RUNNER_DEBUG
     fprintf(stderr, "runner next\n");
@@ -1727,13 +1700,12 @@ static int run_cases_file(
   clock_t runner_done = clock();
   fprintf(
       stderr,
-      "runner profile read=%.3f indexes=%.3f pairs=%.3f join=%.3f write=%.3f total=%.3f bytes=%zu\n",
+      "runner profile read=%.3f indexes=%.3f pairs=%.3f write=%.3f total=%.3f bytes=%zu\n",
       (double)(runner_read - runner_start) / CLOCKS_PER_SEC * 1000.0,
       profile_index_old + profile_index_new,
       profile_pairs,
-      profile_join,
       (double)(runner_done - runner_read) / CLOCKS_PER_SEC * 1000.0 -
-          profile_index_old - profile_index_new - profile_pairs - profile_join,
+          profile_index_old - profile_index_new - profile_pairs,
       (double)(runner_done - runner_start) / CLOCKS_PER_SEC * 1000.0,
       json.len);
 #endif
