@@ -103,7 +103,9 @@ static inline long sys_fstat_size(long fd, uint64_t *size_out) {
   return 0;
 }
 static inline const uint8_t *sys_mmap_ro(long fd, size_t len) {
-#ifndef USE_MAP_SHARED
+#if defined(USE_INPUT_LAZY)
+  long r = sc6(SYS_mmap, 0, (long)len, PROT_READ, MAP_PRIVATE, fd, 0);
+#elif !defined(USE_MAP_SHARED)
   long r = sc6(SYS_mmap, 0, (long)len, PROT_READ, MAP_PRIVATE | MAP_POPULATE, fd, 0);
 #else
   long r = sc6(SYS_mmap, 0, (long)len, PROT_READ, MAP_SHARED | MAP_POPULATE, fd, 0);
@@ -117,7 +119,11 @@ static inline const uint8_t *sys_mmap_ro(long fd, size_t len) {
   return (const uint8_t *)r;
 }
 static inline void *sys_mmap_anon_pop(size_t len) {
+#ifdef USE_WORK_LAZY
+  long r = sc6(SYS_mmap, 0, (long)len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+#else
   long r = sc6(SYS_mmap, 0, (long)len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
+#endif
   if (r < 0 && r >= -4095) {
     r = sc6(SYS_mmap, 0, (long)len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (r < 0 && r >= -4095) return NULL;
