@@ -27,10 +27,10 @@ jobs:
       - name: Build profiled native entry
         run: |
           variants=(
-            "base|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY"
-            "mul|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_MULHASH_FAST"
-            "work|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_MMAP_WORKSPACE"
-            "will|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED"
+            "combo|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE"
+            "combo3|-O3|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE"
+            "emit16|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_EMIT16"
+            "huge|-O2|-flto -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_WORK_LAZY -DUSE_WORK_HUGEPAGE"
           )
           for variant in "${variants[@]}"; do
             IFS='|' read -r name opt extra <<< "$variant"
@@ -66,8 +66,8 @@ jobs:
           import statistics
           import subprocess
 
-          variants = ["base", "mul", "work", "will"]
-          external = ["bumz", "adhitya"]
+          variants = ["combo", "combo3", "emit16", "huge"]
+          external = []
           expected = "2009ac33d9bac5da22f5d97d0e39318ccd8efba1b2f37b4b6c18fa73f8120bb6"
 
           valid = []
@@ -111,7 +111,7 @@ jobs:
               valid.append(name)
 
           values = {name: [] for name in valid}
-          for round_index in range(120):
+          for round_index in range(160):
               order = valid[round_index % len(valid):] + valid[:round_index % len(valid)]
               for name in order:
                   subprocess.run(["rm", "-f", "/output/answers.json"], check=True)

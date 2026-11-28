@@ -55,6 +55,7 @@ static inline int eq_prefix(const char *a, const char *b, size_t n) {
 #define MAP_POPULATE    0x8000
 #define MADV_SEQUENTIAL 2
 #define MADV_WILLNEED   3
+#define MADV_HUGEPAGE   14
 
 static inline long sc1(long n, long a1) {
   long r;
@@ -139,6 +140,9 @@ static inline void *sys_mmap_anon_pop(size_t len) {
     r = sc6(SYS_mmap, 0, (long)len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (r < 0 && r >= -4095) return NULL;
   }
+#ifdef USE_WORK_HUGEPAGE
+  sc3(SYS_madvise, r, (long)len, MADV_HUGEPAGE);
+#endif
   return (void *)r;
 }
 
@@ -701,8 +705,15 @@ static void emit_range_avx2(uint8_t op, const uint32_t *offs, uint32_t s, uint32
     }
 #endif
     ob[pos++] = op;
+#ifdef USE_EMIT16
+    if (__builtin_expect(len <= 16 && (safe128 || src + 16 <= end), 1)) {
+      _mm_storeu_si128((__m128i *)(ob + pos), _mm_loadu_si128((const __m128i *)src));
+    } else if (__builtin_expect(len <= 32 && (safe128 || src + 32 <= end), 1)) {
+      _mm256_storeu_si256((__m256i *)(ob + pos), _mm256_loadu_si256((const __m256i *)src));
+#else
     if (__builtin_expect(len <= 32 && (safe128 || src + 32 <= end), 1)) {
       _mm256_storeu_si256((__m256i *)(ob + pos), _mm256_loadu_si256((const __m256i *)src));
+#endif
     } else if (__builtin_expect(len <= 64 && (safe128 || src + 64 <= end), 1)) {
       _mm256_storeu_si256((__m256i *)(ob + pos),      _mm256_loadu_si256((const __m256i *)src));
       _mm256_storeu_si256((__m256i *)(ob + pos + 32), _mm256_loadu_si256((const __m256i *)(src + 32)));
