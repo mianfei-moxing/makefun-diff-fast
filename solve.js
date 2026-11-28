@@ -1,4 +1,6 @@
 import { Buffer } from 'node:buffer';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 
 export const FORMAT = 'makefun-diff/1';
 
@@ -12,17 +14,33 @@ const UNREACHABLE = -2;
 const WASM_BASE64 =
   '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';
 
-const OLD_PTR = 0;
-const NEW_PTR = 262144;
-const TRACE_PTR = 524288;
-const TRACE_END = 268435456;
-const RUNS_PTR = 268435456;
-const RUNS_END = 272629760;
-
 let wasm = null;
+let OLD_PTR = 0;
+let NEW_PTR = 0;
+let RUNS_PTR = 0;
+let native = null;
+let nativePatch = null;
+let nativePatchFast = null;
 try {
-  const module = new WebAssembly.Module(Buffer.from(WASM_BASE64, 'base64'));
-  wasm = new WebAssembly.Instance(module, {}).exports;
+  const addon = createRequire(import.meta.url)('./diff.node');
+  if (process.env.MAKEFUN_DIFF_NO_NATIVE !== '1' && typeof addon.diffPatchFast === 'function') {
+    nativePatchFast = addon.diffPatchFast;
+  }
+  if (process.env.MAKEFUN_DIFF_NO_NATIVE !== '1' && typeof addon.diffPatch === 'function') {
+    nativePatch = addon.diffPatch;
+  }
+  if (typeof addon.diff === 'function') native = addon;
+} catch {
+  // Linux builds use the native core; elsewhere the WASM core is exact too.
+}
+try {
+  if (nativePatch === null) {
+    const module = new WebAssembly.Module(readFileSync(new URL('./core.wasm', import.meta.url)));
+    wasm = new WebAssembly.Instance(module, {}).exports;
+    OLD_PTR = wasm.__heap_base.value;
+    NEW_PTR = OLD_PTR + 262144;
+    RUNS_PTR = NEW_PTR + 262144;
+  }
 } catch {
   // The exact JavaScript search below is the fallback on a runtime without WebAssembly.
 }
@@ -66,20 +84,34 @@ function extendSnake(x, k, oldIds, newIds, oldBase, newBase, oldLen, newLen) {
 function wasmEditRuns(oldIds, newIds, oldBase, newBase, oldLen, newLen) {
   if (wasm === null || oldLen === 0 || newLen === 0) return null;
   const memory = wasm.memory;
-  new Int32Array(memory.buffer, OLD_PTR, oldIds.length).set(oldIds);
-  new Int32Array(memory.buffer, NEW_PTR, newIds.length).set(newIds);
+  new Int32Array(memory.buffer, OLD_PTR, oldLen).set(oldIds.slice(oldBase, oldBase + oldLen));
+  new Int32Array(memory.buffer, NEW_PTR, newLen).set(newIds.slice(newBase, newBase + newLen));
   const count = wasm.diff(
-    OLD_PTR + oldBase * 4,
-    NEW_PTR + newBase * 4,
+    OLD_PTR,
+    NEW_PTR,
     oldLen,
     newLen,
-    TRACE_PTR,
-    TRACE_END,
     RUNS_PTR,
-    RUNS_END,
   );
   if (count < 0) return null;
   const encoded = new Int32Array(memory.buffer, RUNS_PTR, count * 2);
+  const runs = [];
+  for (let i = 0; i < encoded.length; i += 2) {
+    const kind = encoded[i];
+    const amount = encoded[i + 1];
+    const last = runs.length === 0 ? undefined : runs[runs.length - 1];
+    if (last !== undefined && last.kind === kind) last.count += amount;
+    else runs.push({ kind, count: amount });
+  }
+  return runs;
+}
+
+function nativeEditRuns(oldIds, newIds, oldBase, newBase, oldLen, newLen) {
+  if (native === null || oldLen === 0 || newLen === 0) return null;
+  const encoded = native.diff(
+    new Int32Array(oldIds.slice(oldBase, oldBase + oldLen)),
+    new Int32Array(newIds.slice(newBase, newBase + newLen)),
+  );
   const runs = [];
   for (let i = 0; i < encoded.length; i += 2) {
     const kind = encoded[i];
@@ -191,6 +223,20 @@ export function diffPatch(input) {
   if (input === null || typeof input !== 'object' || typeof input.old !== 'string' || typeof input.new !== 'string') {
     throw new TypeError('makefun-diff: the input is { old, new }, two strings');
   }
+  if (nativePatchFast !== null) {
+    try {
+      return nativePatchFast(input.old, input.new);
+    } catch {
+      // Fall through to the exact native or WASM implementation.
+    }
+  }
+  if (nativePatch !== null) {
+    try {
+      return nativePatch(input.old, input.new);
+    } catch {
+      // Keep the pure JS/WASM path as a safety net if the addon cannot load.
+    }
+  }
 
   const lineIds = new Map();
   const lines = [];
@@ -215,6 +261,7 @@ export function diffPatch(input) {
   const runs = [];
   if (prefix > 0) runs.push({ kind: KEEP, count: prefix });
   const middle =
+    nativeEditRuns(oldIds, newIds, prefix, prefix, n - prefix - suffix, m - prefix - suffix) ??
     wasmEditRuns(oldIds, newIds, prefix, prefix, n - prefix - suffix, m - prefix - suffix) ??
     editRuns(oldIds, newIds, prefix, prefix, n - prefix - suffix, m - prefix - suffix);
   for (let i = 0; i < middle.length; i++) runs.push(middle[i]);
