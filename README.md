@@ -8,10 +8,12 @@ A faster drop-in implementation of `makefun-diff` 1.0.0 for make.fun's
 `diff-speed-01-run-20261126` bounty. It preserves the reference implementation's
 line interning, Myers traversal, tie-breaking, hunks, and exact output format.
 
-The native addon parses and interns both texts in C, derives a candidate edit
-path from long unique-line anchors, and searches a narrow band around that path.
-If the narrow search cannot reach the end, it falls back to the full exact Myers
-search. The JavaScript layer also retains an exact WASM fallback.
+The native addon reads `cases.json` directly, parses and interns both texts in
+C, derives a candidate edit path from long unique-line anchors, and searches a
+narrow band around that path. If the narrow search cannot reach the end, it
+falls back to the full exact Myers search. It writes `answers.json` itself and
+exits immediately after a successful run. The JavaScript layer retains an exact
+WASM fallback for direct calls to `solve.js`.
 
 ## Run
 
@@ -34,7 +36,7 @@ blocks, swaps, and Myers tie-break cases.
 `diff.node` is built for the Linux x86-64 Node 22 runtime used by the grader:
 
 ```sh
-zig cc -target x86_64-linux-gnu -O3 -fPIC -shared \
+zig cc -target x86_64-linux-gnu -O3 -mavx2 -msse4.2 -fPIC -shared \
   -I node_headers/include/node \
   full-native.c \
   -o diff.node -Wl,--strip-all
