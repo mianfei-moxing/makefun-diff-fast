@@ -1,15 +1,16 @@
-name: Linux grade
+name: Final Linux grade
 
 on:
   workflow_dispatch:
   push:
     branches:
       - master
+      - final-cjs
 
 jobs:
   grade:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,82 +23,53 @@ jobs:
           mkdir -p /tmp/kit
           cd /tmp/kit
           curl -fsSL "https://make.fun/c/diff-speed-01-run-20261126/kit" | tar xz
-          find /tmp/kit -maxdepth 2 -type f | head
-      - name: Grade entry
+      - name: Grade the exact final entry
         run: |
           KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
           cd "$KIT_DIR"
           node cli/makefun.mjs grade-local --kit . --bot "$GITHUB_WORKSPACE" --driver process
-      - name: Measure native practice run
+      - name: Validate 100 fresh generated seeds
         run: |
+          set -euo pipefail
           KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
           sudo mkdir -p /input /output
-          sudo cp "$KIT_DIR/practice/input/cases.json" /input/cases.json
-          sudo chown "$(id -u):$(id -g)" /output
-          for round in $(seq 1 12); do
-            sudo rm -f /output/answers.json
-            /usr/bin/time -f "cpu $round user=%U system=%S wall=%e" node "$GITHUB_WORKSPACE/main.ts"
-            sha256sum /output/answers.json
-            if [ "$round" -gt 1 ]; then
-              cmp /output/answers.json /tmp/answers-first.json
-            else
-              cp /output/answers.json /tmp/answers-first.json
-            fi
+          sudo chown "$(id -u):$(id -g)" /input /output
+          for n in $(seq 1300 1399); do
+            seed="$(printf '%064x' "$n")"
+            rm -rf /tmp/gen-input /tmp/gen-output
+            mkdir -p /tmp/gen-input
+            printf '{"schema":"agent-fun/instance-seed/v1","seed":"%s"}\n' "$seed" > /tmp/gen-input/seed.json
+            MAKEFUN_INPUT_DIR=/tmp/gen-input MAKEFUN_OUTPUT_DIR=/tmp/gen-output \
+              node "$KIT_DIR/program/generator/draw.ts"
+            cp /tmp/gen-output/input/cases.json /input/cases.json
+            rm -f /output/answers.json
+            node "$GITHUB_WORKSPACE/main.ts"
+            node -e '
+              const fs = require("node:fs");
+              const answers = JSON.parse(fs.readFileSync("/output/answers.json", "utf8"));
+              const expected = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+              if (answers.length !== expected.cases.length) throw new Error("answer count");
+              for (let i = 0; i < answers.length; i++) {
+                if (answers[i] !== expected.cases[i].output) {
+                  throw new Error(`seed ${process.argv[2]} case ${i} differs`);
+                }
+              }
+            ' /tmp/gen-output/reference/expected.json "$n"
           done
-      - name: Compare native CPU time
+      - name: Check practice output and ESM fallback
         run: |
-          mkdir -p /tmp/orig /tmp/mmap
-          git archive 75e3c4b10312895f30cec9691e9b605874a38871 | tar -x -C /tmp/orig
-          git archive 20cdfc73c19816a6a00b57f5b768c35c5cb0d4f5 | tar -x -C /tmp/mmap
-          python3 - <<'PY'
-          import os
-          import resource
-          import statistics
-          import subprocess
-
-          entries = [
-              ("original", "/tmp/orig/main.ts", {}),
-              ("mmap_o3", "/tmp/mmap/main.ts", {}),
-              ("mmap_os", f"{os.environ['GITHUB_WORKSPACE']}/bench/main.ts", {
-                  "MAKEFUN_NATIVE": "./os.node",
-              }),
-              ("mmap_no_unroll", f"{os.environ['GITHUB_WORKSPACE']}/bench/main.ts", {
-                  "MAKEFUN_NATIVE": "./no-unroll.node",
-              }),
-          ]
-          values = {name: [] for name, _, _ in entries}
-          for round_index in range(60):
-              order = entries[round_index % len(entries):] + entries[:round_index % len(entries)]
-              for name, entry, extra_env in order:
-                  try:
-                      os.remove("/output/answers.json")
-                  except FileNotFoundError:
-                      pass
-                  before = resource.getrusage(resource.RUSAGE_CHILDREN)
-                  subprocess.run(
-                      ["node", entry],
-                      check=True,
-                      env={**os.environ, **extra_env},
-                  )
-                  after = resource.getrusage(resource.RUSAGE_CHILDREN)
-                  values[name].append(
-                      (
-                          after.ru_utime
-                          - before.ru_utime
-                          + after.ru_stime
-                          - before.ru_stime
-                      )
-                      * 1_000_000
-                  )
-
-          for name, _, _ in entries:
-              ordered = sorted(values[name])
-              trimmed = ordered[10:-10]
-              print(
-                  name,
-                  "median_us",
-                  round(statistics.median(ordered), 1),
-                  "trimmed_mean_us",
-                  round(statistics.mean(trimmed), 1),
-              )
-          PY
+          set -euo pipefail
+          KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
+          cp "$KIT_DIR/practice/input/cases.json" /input/cases.json
+          rm -f /output/answers.json
+          node main.ts
+          sha256sum /output/answers.json
+          test "$(sha256sum /output/answers.json | cut -d" " -f1)" = \
+            "2009ac33d9bac5da22f5d97d0e39318ccd8efba1b2f37b4b6c18fa73f8120bb6"
+          node --input-type=module -e '
+            const { run } = await import("file://" + process.env.GITHUB_WORKSPACE + "/solve.js");
+            const out = run({ old: "a\nb\n", new: "a\nc\n" });
+            if (out !== "makefun-diff/1 old=2 new=2 hunks=1 deleted=1 inserted=1\n@ 1 2 1 2\n=a\n-b\n+c\n") {
+              throw new Error("solve.js ESM output differs");
+            }
+          '

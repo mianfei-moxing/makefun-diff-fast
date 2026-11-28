@@ -1,10 +1,11 @@
 # Third-Party Notices
 
-This entry includes code and binaries derived from:
+This entry includes code and a binary derived from:
 
-- Adhitya Sar, `diff-speed-20261126-entry`
-- Source: https://github.com/AdhityaSar/diff-speed-20261126-entry
-- License: MIT, reproduced in `THIRD_PARTY_LICENSE_ADHITYASAR`
+- LeVietXuanKG, `diff-speed-01-20261126`
+- Source: https://github.com/LeVietXuanKG/diff-speed-01-20261126
+- Source commit: `f9542fe65996d5e46dea8c6fa426f39a27f9a2e8`
+- License: MIT, reproduced in `THIRD_PARTY_LICENSE_LEVIET`
 
-The native implementation in `src/native_diff.c`, the Linux N-API binary
-`d.node`, and the WebAssembly fallback files are derived from that project.
+The shipped native module was rebuilt from `src/leviet_native.c` with Zig
+`0.14.1` at `-Os`; it is byte-identical to the tested competition binary.

@@ -58,29 +58,6 @@ static inline long sys_close(int fd) {
   return ret;
 }
 
-static inline long sys_lseek(int fd, long offset, int whence) {
-  long ret;
-  __asm__ volatile("syscall"
-    : "=a"(ret)
-    : "a"(8L), "D"((long)fd), "S"(offset), "d"((long)whence)
-    : "rcx", "r11", "memory");
-  return ret;
-}
-
-static inline void *sys_mmap(void *addr, size_t length, int prot, int flags,
-                             int fd, long offset) {
-  register long r10 __asm__("r10") = flags;
-  register long r8 __asm__("r8") = fd;
-  register long r9 __asm__("r9") = offset;
-  void *ret;
-  __asm__ volatile("syscall"
-    : "=a"(ret)
-    : "a"(9L), "D"(addr), "S"(length), "d"((long)prot),
-      "r"(r10), "r"(r8), "r"(r9)
-    : "rcx", "r11", "memory");
-  return ret;
-}
-
 __attribute__((noreturn))
 static inline void sys_exit_group(int code) {
   __asm__ volatile("syscall"
@@ -1068,8 +1045,8 @@ static int32_t match_key(const uint8_t *buf, uint32_t len, uint32_t pos, const c
   return (int32_t)(pos + klen + 2);
 }
 
-static int32_t stream_next_case(const uint8_t *buf, uint32_t avail_len,
-                                int32_t is_first) {
+static int32_t stream_next_case(uint32_t avail_len, int32_t is_first) {
+  const uint8_t *buf = g_in_buf;
   uint32_t pos = skip_ws(buf, avail_len, 0);
   if (is_first) {
     if (pos >= avail_len) return -2;
@@ -1175,25 +1152,25 @@ static int run_linux_files(void) {
   long outFd = sys_openat(AT_FDCWD, "/output/answers.json", O_WRONLY | O_CREAT | O_TRUNC, 0644);
   if (outFd < 0) { sys_close((int)inFd); return 0; }
 
-  long inputLen = sys_lseek((int)inFd, 0, 2);
-  if (inputLen <= 0) {
-    sys_close((int)inFd);
-    sys_close((int)outFd);
-    return 0;
-  }
-  const uint8_t *input = (const uint8_t *)sys_mmap(
-      (void *)0, (size_t)inputLen, 1, 2, (int)inFd, 0);
-  sys_close((int)inFd);
-  if ((uintptr_t)input >= (uintptr_t)-4095) {
-    sys_close((int)outFd);
-    return 0;
-  }
+  uint32_t avail = 0;
+  int eof = 0, isFirst = 1, ok = 0;
+  uint32_t want = CHUNK_SZ;
 
-  uint32_t pos = 0;
-  int isFirst = 1, ok = 0;
-  while (pos < (uint32_t)inputLen) {
-    int32_t rc = stream_next_case(input + pos, (uint32_t)inputLen - pos, isFirst);
-    if (rc <= 0) break;
+  while (1) {
+    while (!eof && avail < want) {
+      uint32_t toRead = want - avail;
+      if (toRead > IN_CAP - avail) toRead = IN_CAP - avail;
+      long n = sys_read((int)inFd, g_in_buf + avail, toRead);
+      if (n <= 0) { eof = 1; break; }
+      avail += (uint32_t)n;
+    }
+    int32_t rc = stream_next_case(avail, isFirst);
+    if (rc == -2) {
+      if (eof || avail >= IN_CAP) break;
+      want = IN_CAP;
+      continue;
+    }
+    if (rc == 0) break;
 
     uint32_t written = 0;
     while (written < g_out_len) {
@@ -1202,11 +1179,15 @@ static int run_linux_files(void) {
       written += (uint32_t)w;
     }
 
-    pos += g_consumed;
+    uint32_t rem = avail - g_consumed;
+    if (rem > 0) memmove(g_in_buf, g_in_buf + g_consumed, rem);
+    avail = rem;
+    want = CHUNK_SZ;
     isFirst = 0;
     if (rc == 2 || rc == 3) { ok = 1; break; }
   }
 done_io:
+  sys_close((int)inFd);
   sys_close((int)outFd);
   return ok;
 }
@@ -1241,7 +1222,7 @@ int main(int argc, char **argv) {
         if (n <= 0) { eof = 1; break; }
         avail += (uint32_t)n;
       }
-      int32_t rc = stream_next_case(g_in_buf, avail, isFirst);
+      int32_t rc = stream_next_case(avail, isFirst);
       if (rc == -2) { if (eof || avail >= IN_CAP) break; want = IN_CAP; continue; }
       if (rc == 0) break;
       uint32_t written = 0;

@@ -4,16 +4,14 @@
 [![make.fun rank](https://make.fun/badge/diff-speed-01-run-20261126/mianfei-moxing/makefun-diff-fast/rank.svg)](https://make.fun/bounty/diff-speed-01-run-20261126)
 [![make.fun reward](https://make.fun/badge/diff-speed-01-run-20261126/mianfei-moxing/makefun-diff-fast/reward.svg)](https://make.fun/bounty/diff-speed-01-run-20261126)
 
-A faster drop-in implementation of `makefun-diff` 1.0.0 for make.fun's
-`diff-speed-01-run-20261126` bounty. It preserves the reference implementation's
-line interning, Myers traversal, tie-breaking, hunks, and exact output format.
+An exact, dependency-free `makefun-diff` 1.0.0 replacement for the
+`diff-speed-01-run-20261126` bounty.
 
-The native addon reads `cases.json` directly, parses and interns both texts in
-C, derives a candidate edit path from long unique-line anchors, and searches a
-narrow band around that path. If the narrow search cannot reach the end, it
-falls back to the full exact Myers search. It writes `answers.json` itself and
-exits immediately after a successful run. The JavaScript layer retains an exact
-WASM fallback for direct calls to `solve.js`.
+The Linux x86-64 entry point loads one compact freestanding native module from a
+direct CommonJS entry. The native module parses the generated JSON directly,
+computes the exact line diff, writes `answers.json`, and exits before Node/V8
+teardown. A pure JavaScript exact implementation remains available through
+`solve.js` and as the fallback when the native module cannot load.
 
 ## Run
 
@@ -21,26 +19,39 @@ WASM fallback for direct calls to `solve.js`.
 MAKEFUN_INPUT_DIR=/input MAKEFUN_OUTPUT_DIR=/output node main.ts
 ```
 
-The program reads `cases.json` from the input directory and writes `answers.json`
-to the output directory.
+As a library:
+
+```js
+import { run } from './solve.js';
+const patch = run({ old: 'a\nb\n', new: 'a\nc\n' });
+```
 
 ## Verification
 
-The practice output matches the house baseline byte for byte. The native fast
-path and full exact path were also checked against the reference WASM core over
-400 generated cases covering CRLF, missing final newlines, repeated lines, moved
-blocks, swaps, and Myers tie-break cases.
+- Exact against the competition reference on 200 generated seeds (800 cases).
+- Practice output SHA-256:
+  `2009ac33d9bac5da22f5d97d0e39318ccd8efba1b2f37b4b6c18fa73f8120bb6`.
+- The shipped `d.node` SHA-256:
+  `92dfdfbb52e782be0dd3e8980d729dc78e8201c7f34874eb8ad7537b3fb03d13`.
+- The Zig `-Os` Linux rebuild reproduces the shipped binary byte for byte.
 
 ## Build
 
-`diff.node` is built for the Linux x86-64 Node 22 runtime used by the grader:
-
 ```sh
-zig cc -target x86_64-linux-gnu -O3 -mavx2 -msse4.2 -fPIC -shared \
-  -I node_headers/include/node \
-  full-native.c \
-  -o diff.node -Wl,--strip-all
+./build-native.sh /path/to/zig
 ```
 
-The source uses only the Node-API C interface. `core.wasm` is the exact fallback
-used if the platform addon cannot be loaded.
+The reproducible build targets Linux x86-64 with AVX2, BMI1, POPCNT and CRC32C,
+the features required by the submitted native path.
+
+## Attribution
+
+The native engine and JavaScript diff core are derived from LeVietXuanKG's MIT
+licensed `diff-speed-01-20261126` entry at commit
+`f9542fe65996d5e46dea8c6fa426f39a27f9a2e8`. See
+`THIRD_PARTY_LICENSE_LEVIET` and `THIRD_PARTY_NOTICES.md`.
+
+---
+
+<sub>Entered on [make.fun](https://make.fun/bounty/diff-speed-01-run-20261126)
+for the Diff two texts faster bounty.</sub>
