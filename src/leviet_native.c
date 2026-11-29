@@ -246,14 +246,19 @@ typedef struct {
         } scan;
         struct {
           RunRec   runs_rev[MAX_RUNS];
-          uint16_t r_x[MAX_RUNS];
-          uint16_t r_y[MAX_RUNS];
+          uint16_t r_x[MAX_UNIQ + 1];
+          uint16_t r_y[MAX_UNIQ + 1];
           uint16_t r_len[MAX_RUNS];
           uint16_t r_span[MAX_RUNS];
-          uint16_t r_prev[MAX_RUNS];
-          uint16_t p_endY[MAX_RUNS];
-          uint32_t p_wt[MAX_RUNS];
-          uint16_t p_idx[MAX_RUNS];
+          uint16_t r_prev[MAX_UNIQ + 1];
+          uint16_t p_endY[MAX_UNIQ + 1];
+          uint32_t p_wt[MAX_UNIQ + 1];
+          uint16_t p_idx[MAX_UNIQ + 1];
+          int32_t gap_a[MAX_UNIQ + 1];
+          int32_t gap_b[MAX_UNIQ + 1];
+          int32_t prefix_a[MAX_UNIQ + 1];
+          int32_t prefix_b[MAX_UNIQ + 1];
+          RunRec chain[MAX_UNIQ + 1];
         } lis;
         struct {
           RunRec    runs[MAX_RUNS];
@@ -489,105 +494,51 @@ done_myers:
   return g_err;
 }
 
-// ===================== Exact Run-Collapsed Kadane-Phi (SoA L1/L2 Hot!) =====================
+// ===================== Exact Unique-LIS + Kadane-Phi Certification =====================
 static int32_t run_lis_kadane(uint32_t pre, uint32_t endA, uint32_t endB) {
   Workspace * __restrict w = W;
   uint16_t * __restrict rX   = w->u.w.p.lis.r_x;
   uint16_t * __restrict rY   = w->u.w.p.lis.r_y;
-  uint16_t * __restrict rLen = w->u.w.p.lis.r_len;
-  uint16_t * __restrict rSpn = w->u.w.p.lis.r_span;
   uint16_t * __restrict rPrv = w->u.w.p.lis.r_prev;
-  uint16_t * __restrict pEY  = w->u.w.p.lis.p_endY;
-  uint32_t * __restrict pWt  = w->u.w.p.lis.p_wt;
+  uint16_t * __restrict tailY = w->u.w.p.lis.p_endY;
   uint16_t * __restrict pIdx = w->u.w.p.lis.p_idx;
   const uint8_t  * __restrict fl = id_fl;
   const uint16_t * __restrict ps = id_pos;
   const uint16_t * __restrict aA = arr_a;
   const uint16_t * __restrict aB = arr_b;
 
-  uint32_t nr = 0;   // number of collapsed unique-diagonal runs
-  uint32_t plen = 0; // Pareto frontier length (strictly increasing in BOTH pEY and pWt!)
-
-  uint32_t i = pre;
-  while (i < endA) {
+  uint32_t uniqueCnt = 0;
+  uint32_t plen = 0;
+  for (uint32_t i = pre; i < endA; i++) {
     uint16_t id = aA[i];
-    if (fl[id] != FL_UNIQ) { i++; continue; }
-    uint32_t x0 = i;
-    uint32_t y0 = ps[id];
-    uint32_t ulen = 1;
-    uint32_t lastX = i;
-    uint32_t i2 = i + 1, y2 = y0 + 1;
-    // Maximal same-diagonal run containing unique lines (also skips identical non-unique lines on the exact diagonal!)
-    while (i2 < endA && y2 < endB && aA[i2] == aB[y2]) {
-      if (fl[aA[i2]] == FL_UNIQ) { ulen++; lastX = i2; }
-      i2++; y2++;
+    if (fl[id] != FL_UNIQ) continue;
+    uint32_t y = ps[id];
+    if (y < pre || y >= endB) continue;
+    if (__builtin_expect(uniqueCnt >= MAX_UNIQ, 0)) return -1;
+    uint32_t lo = 0, hi = plen;
+    while (lo < hi) {
+      uint32_t mid = (lo + hi) >> 1;
+      if (tailY[mid] < y) lo = mid + 1;
+      else hi = mid;
     }
-    i = lastX + 1;
-
-    uint32_t span = lastX - x0 + 1;
-    uint32_t endY = y0 + span - 1;
-    if (__builtin_expect(nr >= MAX_RUNS, 0)) return -1;
-    rX[nr] = (uint16_t)x0;
-    rY[nr] = (uint16_t)y0;
-    rLen[nr] = (uint16_t)ulen;
-    rSpn[nr] = (uint16_t)span;
-
-    // 98% Fast Path: strictly after current Pareto frontier tail!
-    if (__builtin_expect(plen == 0 || y0 > pEY[plen - 1], 1)) {
-      uint32_t wNew = (plen ? pWt[plen - 1] : 0u) + ulen;
-      rPrv[nr] = plen ? pIdx[plen - 1] : 0xffffu;
-      pEY[plen] = (uint16_t)endY;
-      pWt[plen] = wNew;
-      pIdx[plen] = (uint16_t)nr;
-      plen++;
-    } else {
-      // Binary search largest p < plen with pEY[p] < y0
-      uint32_t lo = 0, hi = plen;
-      while (lo < hi) {
-        uint32_t mid = (lo + hi) >> 1;
-        if (pEY[mid] < y0) lo = mid + 1; else hi = mid;
-      }
-      uint32_t wNew = (lo ? pWt[lo - 1] : 0u) + ulen;
-      rPrv[nr] = lo ? pIdx[lo - 1] : 0xffffu;
-      // Insert (endY, wNew) at position `ins` (largest k with pEY[k] <= endY) if not dominated!
-      uint32_t ins = lo;
-      while (ins < plen && pEY[ins] < endY) ins++;
-      if (ins == 0 || pWt[ins - 1] < wNew) {
-        // Delete all entries k >= ins with pWt[k] <= wNew (dominated by new point!)
-        uint32_t del = ins;
-        while (del < plen && pWt[del] <= wNew) del++;
-        if (del == ins) {
-          // Shift right by 1 to insert at ins
-          for (uint32_t k = plen; k > ins; k--) {
-            pEY[k] = pEY[k - 1]; pWt[k] = pWt[k - 1]; pIdx[k] = pIdx[k - 1];
-          }
-          plen++;
-        } else if (del > ins + 1) {
-          // Compact left by (del - ins - 1)
-          uint32_t shift = del - ins - 1;
-          for (uint32_t k = del; k < plen; k++) {
-            pEY[k - shift] = pEY[k]; pWt[k - shift] = pWt[k]; pIdx[k - shift] = pIdx[k];
-          }
-          plen -= shift;
-        }
-        pEY[ins] = (uint16_t)endY;
-        pWt[ins] = wNew;
-        pIdx[ins] = (uint16_t)nr;
-      }
-    }
-    nr++;
+    rX[uniqueCnt] = (uint16_t)i;
+    rY[uniqueCnt] = (uint16_t)y;
+    rPrv[uniqueCnt] = lo ? pIdx[lo - 1] : 0xffffu;
+    tailY[lo] = (uint16_t)y;
+    pIdx[lo] = (uint16_t)uniqueCnt;
+    if (lo == plen) plen++;
+    uniqueCnt++;
   }
   if (plen == 0) return 0;
 
-  // Backtrack optimal weighted LIS chain directly into runs_rev (= solve.runs at offset 0!)
-  RunRec *dst = W->u.w.p.solve.runs;
+  RunRec *dst = w->u.w.p.lis.chain;
   uint32_t cur = pIdx[plen - 1];
   uint32_t runCnt = 0;
   while (cur != 0xffffu) {
     dst[runCnt].lx = rX[cur];
     dst[runCnt].ly = rY[cur];
-    dst[runCnt].rlen = rLen[cur];
-    dst[runCnt].rspan = rSpn[cur];
+    dst[runCnt].rlen = 1;
+    dst[runCnt].rspan = 0;
     runCnt++;
     cur = rPrv[cur];
   }
@@ -595,110 +546,69 @@ static int32_t run_lis_kadane(uint32_t pre, uint32_t endA, uint32_t endB) {
     RunRec t = dst[a]; dst[a] = dst[b]; dst[b] = t;
   }
 
-  Pair16 *rgap = W->u.w.p.solve.rgap;
-  Pair16 *kadP = W->u.w.p.solve.kad_p;
-  int32_t pA = 0, pB = 0;
-  uint32_t gA0 = pre, gB0 = pre;
-  int32_t lastWA = 0, lastWB = 0;
-
+  int32_t *gapA = w->u.w.p.lis.gap_a;
+  int32_t *gapB = w->u.w.p.lis.gap_b;
+  int32_t *prefixA = w->u.w.p.lis.prefix_a;
+  int32_t *prefixB = w->u.w.p.lis.prefix_b;
   for (uint32_t r = 0; r <= runCnt; r++) {
+    uint32_t gA0 = r ? (uint32_t)dst[r - 1].lx + 1u : pre;
+    uint32_t gB0 = r ? (uint32_t)dst[r - 1].ly + 1u : pre;
     uint32_t gA1 = (r == runCnt) ? endA : dst[r].lx;
     uint32_t gB1 = (r == runCnt) ? endB : dst[r].ly;
-    int32_t wA, wB;
-    if (gA0 == gA1 && gB0 == gB1) {
-      wA = -1; wB = -1;
-    } else {
-      uint32_t lenA = gA1 - gA0, lenB = gB1 - gB0;
-      uint32_t mlen = lenA < lenB ? lenA : lenB;
-      uint32_t gp = 0, gs = 0;
-      if (mlen) {
-        const uint16_t *aP = aA + gA0, *bP = arr_b + gB0;
-        while (gp < mlen && aP[gp] == bP[gp]) gp++;
-        uint32_t rem = mlen - gp;
-        const uint16_t *aS = aA + gA1 - 1, *bS = arr_b + gB1 - 1;
-        while (gs < rem && aS[-(int32_t)gs] == bS[-(int32_t)gs]) gs++;
-      }
-      int32_t aAlive = 0, bAlive = 0;
-      for (uint32_t i = gA0 + gp, e = gA1 - gs; i < e; i++) aAlive += ((fl[aA[i]] & FL_B1) != 0);
-      for (uint32_t j = gB0 + gp, e = gB1 - gs; j < e; j++) bAlive += ((fl[arr_b[j]] & FL_A1) != 0);
-      if (__builtin_expect(aAlive > 32760 || bAlive > 32760, 0)) return -1;
-      wA = aAlive - 1; wB = bAlive - 1;
+    uint32_t lenA = gA1 - gA0, lenB = gB1 - gB0;
+    uint32_t mlen = lenA < lenB ? lenA : lenB;
+    uint32_t gp = 0, gs = 0;
+    if (mlen) {
+      const uint16_t *aP = aA + gA0, *bP = aB + gB0;
+      while (gp < mlen && aP[gp] == bP[gp]) gp++;
+      uint32_t rem = mlen - gp;
+      const uint16_t *aS = aA + gA1 - 1, *bS = aB + gB1 - 1;
+      while (gs < rem && aS[-(int32_t)gs] == bS[-(int32_t)gs]) gs++;
     }
-    rgap[r].a = (int16_t)wA; rgap[r].b = (int16_t)wB;
-    lastWA = wA; lastWB = wB;
-
-    if (r < runCnt) {
-      pA = (pA > 0 ? pA : 0) + wA;
-      pB = (pB > 0 ? pB : 0) + wB;
-      if (__builtin_expect(pA > 32760 || pB > 32760, 0)) return -1;
-      kadP[r].a = (int16_t)pA; kadP[r].b = (int16_t)pB;
-      uint32_t rlen = dst[r].rlen;
-      if (rlen > 1) {
-        pA = (pA > 0 ? pA : 0) - (int32_t)(rlen - 1); if (pA < -1) pA = -1;
-        pB = (pB > 0 ? pB : 0) - (int32_t)(rlen - 1); if (pB < -1) pB = -1;
-      }
-      uint32_t rspan = dst[r].rspan;
-      gA0 = gA1 + rspan; gB0 = gB1 + rspan;
-    }
+    int32_t aliveA = 0, aliveB = 0;
+    for (uint32_t i = gA0 + gp, e = gA1 - gs; i < e; i++) aliveA += ((fl[aA[i]] & FL_B1) != 0);
+    for (uint32_t j = gB0 + gp, e = gB1 - gs; j < e; j++) aliveB += ((fl[aB[j]] & FL_A1) != 0);
+    gapA[r] = aliveA - 1;
+    gapB[r] = aliveB - 1;
+    prefixA[r] = gapA[r];
+    prefixB[r] = gapB[r];
+  }
+  for (uint32_t r = 1; r < runCnt; r++) {
+    prefixA[r] = (prefixA[r - 1] > 0 ? prefixA[r - 1] : 0) + prefixA[r];
+    prefixB[r] = (prefixB[r - 1] > 0 ? prefixB[r - 1] : 0) + prefixB[r];
   }
 
-  int32_t rA = lastWA, rB = lastWB;
+  int32_t rA = gapA[runCnt], rB = gapB[runCnt];
   for (int32_t r = (int32_t)runCnt - 1; r >= 0; r--) {
-    int32_t rlen = (int32_t)dst[r].rlen;
-    int32_t fpA = (int32_t)kadP[r].a, fpB = (int32_t)kadP[r].b;
-    int32_t loA = fpA < 0 ? 0 : fpA + 1, hiA = rA < 0 ? rlen - 1 : rlen - 2 - rA;
-    int32_t loB = fpB < 0 ? 0 : fpB + 1, hiB = rB < 0 ? rlen - 1 : rlen - 2 - rB;
-    int32_t lo = rlen, hi = -1;
-    if (loA <= hiA) { lo = loA; hi = hiA; }
-    if (loB <= hiB) { if (loB < lo) lo = loB; if (hiB > hi) hi = hiB; }
-
-    if (hi < 0) dst[r].rspan = 0;
-    else if (lo > 0 || hi < rlen - 1) {
-      uint32_t lx = dst[r].lx, rspan = dst[r].rspan, offLo = 0;
-      if (lo > 0) {
-        int32_t seen = 0;
-        while (1) { if (fl[aA[lx + offLo]] == FL_UNIQ) { if (seen == lo) break; seen++; } offLo++; }
-      }
-      uint32_t offHi = rspan - 1;
-      if (hi < rlen - 1) {
-        int32_t target = rlen - 1 - hi, seen = 0;
-        while (1) { if (fl[aA[lx + offHi]] == FL_UNIQ) { if (seen == target) break; seen++; } offHi--; }
-      }
-      dst[r].lx = (uint16_t)(lx + offLo);
-      dst[r].ly = (uint16_t)(dst[r].ly + offLo);
-      dst[r].rspan = (uint16_t)(offHi - offLo + 1);
-    }
+    dst[r].rspan =
+      (1 + prefixA[r] + rA < 0 || 1 + prefixB[r] + rB < 0) ? 1u : 0u;
 #ifdef ENABLE_TRACE
     if (runCnt > 0 && r >= (int32_t)runCnt - 12) {
       pstr("TRACE run "); pu64((uint64_t)(runCnt - 1 - r));
       pstr(" lx="); pu64(dst[r].lx); pstr(" ly="); pu64(dst[r].ly);
       pstr(" len="); pu64(dst[r].rlen); pstr(" span="); pu64(dst[r].rspan);
-      ptrace_pair('k', kadP[r].a, kadP[r].b);
-      ptrace_pair('g', rgap[r].a, rgap[r].b);
-      ptrace_pair('c', lo, hi);
+      ptrace_pair('g', gapA[r], gapB[r]);
+      ptrace_pair('p', prefixA[r], prefixB[r]);
+      ptrace_pair('s', rA, rB);
       pstr("\n");
     }
 #endif
 
     if (r > 0) {
-      if (rlen > 1) {
-        rA = (rA > 0 ? rA : 0) - (rlen - 1); if (rA < -1) rA = -1;
-        rB = (rB > 0 ? rB : 0) - (rlen - 1); if (rB < -1) rB = -1;
-      }
-      rA = (rA > 0 ? rA : 0) + (int32_t)rgap[r].a;
-      rB = (rB > 0 ? rB : 0) + (int32_t)rgap[r].b;
+      rA = (rA > 0 ? rA : 0) + gapA[r];
+      rB = (rB > 0 ? rB : 0) + gapB[r];
     }
   }
 #ifdef ENABLE_TRACE
   pstr("TRACE end pre="); pu64(pre); pstr(" endA="); pu64(endA);
   pstr(" endB="); pu64(endB); pstr(" runs="); pu64(runCnt);
-  ptrace_pair('g', lastWA, lastWB); pstr("\n");
+  ptrace_pair('g', gapA[runCnt], gapB[runCnt]); pstr("\n");
 #endif
   return (int32_t)runCnt;
 }
 
-static int solve_gaps(uint32_t pre, uint32_t endA, uint32_t endB, uint32_t numRuns) {
-  RunRec *runs = W->u.w.p.solve.runs;
+static int solve_gaps(uint32_t pre, uint32_t endA, uint32_t endB, uint32_t numRuns,
+                      const RunRec *runs) {
   uint32_t curA = pre, curB = pre;
   for (uint32_t r = 0; r <= numRuns; r++) {
     uint32_t rspan = 0, tgtA, tgtB;
@@ -1830,7 +1740,7 @@ static int run_all_cases(int useAvx2) {
 #ifdef ENABLE_PROF
         uint64_t _tg = now_ns();
 #endif
-        if (solve_gaps(pre, endA, endB, (uint32_t)nRuns)) return -1;
+        if (solve_gaps(pre, endA, endB, (uint32_t)nRuns, W->u.w.p.lis.chain)) return -1;
 #ifdef ENABLE_PROF
         t_gaps += now_ns() - _tg;
 #endif
