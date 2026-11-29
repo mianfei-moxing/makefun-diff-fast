@@ -1716,9 +1716,20 @@ static int run_all_cases(int useAvx2) {
 
     uint32_t N = g_old_n, M = g_new_m;
     uint32_t pre = 0;
-    while (pre < N && pre < M && arr_a[pre] == arr_b[pre]) pre++;
+    while (pre < N && pre < M) {
+      uint32_t ao = old_off[pre], bo = new_off[pre];
+      uint32_t al = old_off[pre + 1] - ao, bl = new_off[pre + 1] - bo;
+      if (al != bl || !mem_eq_safe(g_in_base + ao, g_in_base + bo, al, g_in_base + g_in_size)) break;
+      pre++;
+    }
     uint32_t suf = 0, remN = N - pre, remM = M - pre;
-    while (suf < remN && suf < remM && arr_a[N - 1 - suf] == arr_b[M - 1 - suf]) suf++;
+    while (suf < remN && suf < remM) {
+      uint32_t ai = N - 1 - suf, bj = M - 1 - suf;
+      uint32_t ao = old_off[ai], bo = new_off[bj];
+      uint32_t al = old_off[ai + 1] - ao, bl = new_off[bj + 1] - bo;
+      if (al != bl || !mem_eq_safe(g_in_base + ao, g_in_base + bo, al, g_in_base + g_in_size)) break;
+      suf++;
+    }
     uint32_t endA = N - suf, endB = M - suf;
 #ifdef ENABLE_TRACE
     pstr("TRACE suffix N="); pu64(N); pstr(" M="); pu64(M);
