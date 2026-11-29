@@ -174,6 +174,15 @@ static void pu64(uint64_t v) {
 }
 static uint64_t t_mmap, t_scanA, t_scanB, t_lis, t_gaps, t_emit;
 static uint64_t p_hashes, p_probes;
+#ifdef ENABLE_TRACE
+static void ptrace_num(uint64_t v) { pu64(v); }
+static void ptrace_pair(char sep, int32_t a, int32_t b) {
+  pstr(sep == 'k' ? " k=" : sep == 'g' ? " g=" : " c=");
+  pu64((uint64_t)(a < 0 ? (uint32_t)(-a) | 0x80000000u : (uint32_t)a));
+  pstr(",");
+  pu64((uint64_t)(b < 0 ? (uint32_t)(-b) | 0x80000000u : (uint32_t)b));
+}
+#endif
 #endif
 
 __attribute__((unused))
@@ -659,6 +668,17 @@ static int32_t run_lis_kadane(uint32_t pre, uint32_t endA, uint32_t endB) {
       dst[r].ly = (uint16_t)(dst[r].ly + offLo);
       dst[r].rspan = (uint16_t)(offHi - offLo + 1);
     }
+#ifdef ENABLE_TRACE
+    if (runCnt > 0 && r >= (int32_t)runCnt - 12) {
+      pstr("TRACE run "); pu64((uint64_t)(runCnt - 1 - r));
+      pstr(" lx="); pu64(dst[r].lx); pstr(" ly="); pu64(dst[r].ly);
+      pstr(" len="); pu64(dst[r].rlen); pstr(" span="); pu64(dst[r].rspan);
+      ptrace_pair('k', kadP[r].a, kadP[r].b);
+      ptrace_pair('g', rgap[r].a, rgap[r].b);
+      ptrace_pair('c', lo, hi);
+      pstr("\n");
+    }
+#endif
 
     if (r > 0) {
       if (rlen > 1) {
@@ -669,6 +689,11 @@ static int32_t run_lis_kadane(uint32_t pre, uint32_t endA, uint32_t endB) {
       rB = (rB > 0 ? rB : 0) + (int32_t)rgap[r].b;
     }
   }
+#ifdef ENABLE_TRACE
+  pstr("TRACE end pre="); pu64(pre); pstr(" endA="); pu64(endA);
+  pstr(" endB="); pu64(endB); pstr(" runs="); pu64(runCnt);
+  ptrace_pair('g', lastWA, lastWB); pstr("\n");
+#endif
   return (int32_t)runCnt;
 }
 
@@ -684,6 +709,14 @@ static int solve_gaps(uint32_t pre, uint32_t endA, uint32_t endB, uint32_t numRu
     uint32_t cp = 0;
     while (curA < tgtA && curB < tgtB && arr_a[curA] == arr_b[curB]) { curA++; curB++; cp++; }
     if (cp) { g_cur_o += cp; g_cur_p += cp; }
+#ifdef ENABLE_TRACE
+    if (r + 6 >= numRuns) {
+      pstr("TRACE gap "); pu64(r); pstr(" cur="); pu64(curA);
+      pstr(","); pu64(curB); pstr(" tgt="); pu64(tgtA);
+      pstr(","); pu64(tgtB); pstr(" span="); pu64(rspan);
+      pstr(" cp="); pu64(cp); pstr("\n");
+    }
+#endif
     if (curA < tgtA || curB < tgtB) { if (myers_gap(curA, tgtA, curB, tgtB)) return 1; }
     if (r < numRuns) { g_cur_o += rspan; g_cur_p += rspan; curA = tgtA + rspan; curB = tgtB + rspan; }
   }

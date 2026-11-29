@@ -37,6 +37,7 @@ jobs:
             -DOUT_CAP=524544 \
             -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED \
             -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE \
+            -DENABLE_PROF -DENABLE_TRACE \
             src/leviet_native.c -o d.node
           sha256sum d.node
           git fetch --no-tags origin 0aff2d1e72409b1c5bd19a8a631efd6dccd89747
