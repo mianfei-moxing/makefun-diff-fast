@@ -1,0 +1,92 @@
+name: Candidate lab
+
+on:
+  push:
+    branches:
+      - candidate-lab
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.4"
+      - name: Install Zig
+        run: |
+          python3 -m pip install --user ziglang==0.14.1
+          python3 -m ziglang version
+      - name: Fetch competition kit
+        run: |
+          mkdir -p /tmp/kit
+          cd /tmp/kit
+          curl -fsSL "https://make.fun/c/diff-speed-01-run-20261126/kit" | tar xz
+      - name: Build candidates
+        run: |
+          set -euo pipefail
+          BASE=(
+            -DOUT_CAP=524544
+            -DUSE_MAP_SHARED
+            -DUSE_INPUT_LAZY
+            -DUSE_INPUT_WILLNEED
+            -DUSE_MMAP_WORKSPACE
+            -DUSE_OUTPUT_FALLOCATE
+          )
+          build() {
+            name="$1"
+            opt="$2"
+            shift 2
+            python3 -m ziglang cc \
+              -target x86_64-linux-gnu \
+              "$opt" -mavx2 -msse4.2 -mcrc32 -std=c11 \
+              -fPIC -shared -nostdlib -ffreestanding -fno-builtin \
+              -fno-stack-protector -fno-plt -fno-asynchronous-unwind-tables \
+              -fno-ident -fvisibility=hidden -w \
+              -Wno-unknown-attributes -Wno-unused-label \
+              -Wl,--gc-sections,-z,now,-s \
+              "$@" src/leviet_native.c -o "candidate-$name.node"
+          }
+          build base -Os "${BASE[@]}"
+          build emit16 -Os "${BASE[@]}" -DUSE_EMIT16
+          build emit16-cap64 -Os \
+            -DOUT_CAP=65536 -DUSE_MAP_SHARED -DUSE_INPUT_LAZY \
+            -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE \
+            -DUSE_OUTPUT_FALLOCATE -DUSE_EMIT16
+          build emit16-cap128 -Os \
+            -DOUT_CAP=131072 -DUSE_MAP_SHARED -DUSE_INPUT_LAZY \
+            -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE \
+            -DUSE_OUTPUT_FALLOCATE -DUSE_EMIT16
+          build emit16-cap256 -Os \
+            -DOUT_CAP=262144 -DUSE_MAP_SHARED -DUSE_INPUT_LAZY \
+            -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE \
+            -DUSE_OUTPUT_FALLOCATE -DUSE_EMIT16
+          build emit16-noalloc-cap64 -Os \
+            -DOUT_CAP=65536 -DUSE_MAP_SHARED -DUSE_INPUT_LAZY \
+            -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_EMIT16
+          build emit16-noalloc-cap128 -Os \
+            -DOUT_CAP=131072 -DUSE_MAP_SHARED -DUSE_INPUT_LAZY \
+            -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_EMIT16
+          build emit16-noalloc-ht17 -Os \
+            -DOUT_CAP=524544 -DUSE_MAP_SHARED -DUSE_INPUT_LAZY \
+            -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_EMIT16 \
+            -DHT_BITS=17
+          ls -lh candidate-*.node
+      - name: Prepare comparison binaries
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /input /output
+          sudo chown "$(id -u):$(id -g)" /input /output
+          git fetch --no-tags \
+            origin \
+            b308cec1c211b3d0eaa49930db0c769bbe803a8a \
+            0aff2d1e72409b1c5bd19a8a631efd6dccd89747
+          git show b308cec1c211b3d0eaa49930db0c769bbe803a8a:d.node > /tmp/reference.node
+          git show 0aff2d1e72409b1c5bd19a8a631efd6dccd89747:bench-bumz.node > /tmp/bench-bumz.node
+          git show 0aff2d1e72409b1c5bd19a8a631efd6dccd89747:bench-adhitya.node > /tmp/bench-adhitya.node
+      - name: Quick benchmark
+        run: |
+          set -euo pipefail
+          KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
+          python3 bench-many.py "$KIT_DIR" "$GITHUB_WORKSPACE" 2000 32 5

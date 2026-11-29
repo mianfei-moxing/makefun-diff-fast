@@ -817,6 +817,7 @@ static void emit_patch(uint32_t oldN, uint32_t newM, int isFirst, int isLast, in
   out_buf = g_out_map + g_out_written;
 #endif
   g_out_pos = 0;
+  out_ensure(128);
   out_buf[g_out_pos++] = isFirst ? '[' : ',';
   out_buf[g_out_pos++] = '"';
 
