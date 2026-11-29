@@ -167,6 +167,11 @@ jobs:
                   round(statistics.mean(ordered[32:-32]), 1),
               )
           PY
+      - name: Compare candidate across generated sets
+        run: |
+          set -euo pipefail
+          KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
+          python3 bench-many.py "$KIT_DIR" "$GITHUB_WORKSPACE" 2000 48 3
       - name: Upload final native module
         uses: actions/upload-artifact@v4
         with:
