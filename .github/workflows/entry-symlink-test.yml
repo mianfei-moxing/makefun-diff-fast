@@ -1,0 +1,65 @@
+name: Entry symlink startup test
+
+on:
+  push:
+    branches:
+      - entry-test
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.4"
+      - name: Verify and time entry formats
+        run: |
+          set -euo pipefail
+          ls -l main-link.ts main-link.cjs
+          printf 'process.exit(0);\n' > /tmp/null.cjs
+          printf 'process.exit(0);\n' > /tmp/null.ts
+          python3 - <<'PY'
+          import resource
+          import statistics
+          import subprocess
+
+          entries = {
+              "null-cjs": "/tmp/null.cjs",
+              "null-ts": "/tmp/null.ts",
+              "symlink-ts": "main-link.ts",
+          }
+          values = {name: [] for name in entries}
+          for round_index in range(100):
+              names = list(entries)
+              names = names[round_index % len(names):] + names[:round_index % len(names)]
+              for name in names:
+                  before = resource.getrusage(resource.RUSAGE_CHILDREN)
+                  subprocess.run(
+                      ["node", entries[name]],
+                      check=True,
+                      stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL,
+                  )
+                  after = resource.getrusage(resource.RUSAGE_CHILDREN)
+                  values[name].append(
+                      (
+                          after.ru_utime
+                          - before.ru_utime
+                          + after.ru_stime
+                          - before.ru_stime
+                      )
+                      * 1_000_000
+                  )
+          for name, raw in values.items():
+              ordered = sorted(raw)
+              print(
+                  name,
+                  "median_us",
+                  round(statistics.median(ordered), 1),
+                  "trimmed_mean_us",
+                  round(statistics.mean(ordered[5:-5]), 1),
+                  "p90_us",
+                  round(ordered[90], 1),
+              )
+          PY
