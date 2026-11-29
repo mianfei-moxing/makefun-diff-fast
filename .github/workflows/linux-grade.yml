@@ -43,6 +43,54 @@ jobs:
             src/leviet_native.c -o d.node
           sha256sum d.node
           ls -lh d.node
+      - name: Build candidate matrix
+        run: |
+          set -euo pipefail
+          BASE=(
+            -DOUT_CAP=524544
+            -DUSE_MAP_SHARED
+            -DUSE_INPUT_LAZY
+            -DUSE_INPUT_WILLNEED
+            -DUSE_MMAP_WORKSPACE
+            -DUSE_OUTPUT_FALLOCATE
+          )
+          build() {
+            name="$1"
+            opt="$2"
+            shift 2
+            python3 -m ziglang cc \
+              -target x86_64-linux-gnu \
+              "$opt" -mavx2 -msse4.2 -mcrc32 -std=c11 \
+              -fPIC -shared -nostdlib -ffreestanding -fno-builtin \
+              -fno-stack-protector -fno-plt -fno-asynchronous-unwind-tables \
+              -fno-ident -fvisibility=hidden -w \
+              -Wno-unknown-attributes -Wno-unused-label \
+              -Wl,--gc-sections,-z,now,-s \
+              "$@" src/leviet_native.c -o "candidate-$name.node"
+          }
+          build base -Os "${BASE[@]}"
+          build o2 -O2 "${BASE[@]}"
+          build o3 -O3 "${BASE[@]}"
+          build oz -Oz "${BASE[@]}"
+          build nowill -Os \
+            -DOUT_CAP=524544 -DUSE_MAP_SHARED -DUSE_INPUT_LAZY \
+            -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE
+          build static -Os \
+            -DOUT_CAP=524544 -DUSE_MAP_SHARED -DUSE_INPUT_LAZY \
+            -DUSE_INPUT_WILLNEED -DUSE_OUTPUT_FALLOCATE
+          build lazywork -Os "${BASE[@]}" -DUSE_WORK_LAZY
+          build noalloc -Os \
+            -DOUT_CAP=524544 -DUSE_MAP_SHARED -DUSE_INPUT_LAZY \
+            -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE
+          build batch8 -Os "${BASE[@]}" -DUSE_SCAN_BATCH -DSCAN_BATCH=8
+          build emit16 -Os "${BASE[@]}" -DUSE_EMIT16
+          build mulhash -Os "${BASE[@]}" -DUSE_MULHASH_FAST
+          build crchor -Os "${BASE[@]}" -DUSE_CRC_XOR
+          build ht17 -Os \
+            -DOUT_CAP=524544 -DUSE_MAP_SHARED -DUSE_INPUT_LAZY \
+            -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE \
+            -DUSE_OUTPUT_FALLOCATE -DHT_BITS=17
+          ls -lh candidate-*.node
       - name: Grade the exact final entry
         run: |
           KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"

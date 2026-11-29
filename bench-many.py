@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import pathlib
 import resource
 import shutil
 import statistics
@@ -41,7 +42,28 @@ def main():
         "bumz": ["node", "/tmp/bench-bumz.node"],
         "adhitya": ["node", "/tmp/bench-adhitya.node"],
     }
+    for path in sorted(pathlib.Path(workspace).glob("candidate-*.node")):
+        candidates[path.stem] = ["node", str(path)]
+    wrappers = {
+        "wrap-plain": "require('" + os.path.join(workspace, "d.node") + "');\n",
+        "wrap-v8": (
+            "require('node:v8').setFlagsFromString('--no-incremental-marking');"
+            "require('" + os.path.join(workspace, "d.node") + "');\n"
+        ),
+        "wrap-single": (
+            "require('node:v8').setFlagsFromString("
+            "'--no-incremental-marking --single-threaded-gc "
+            "--no-concurrent-marking --no-concurrent-sweeping');"
+            "require('" + os.path.join(workspace, "d.node") + "');\n"
+        ),
+    }
+    for name, source in wrappers.items():
+        path = f"/tmp/{name}.cjs"
+        with open(path, "w", encoding="ascii") as handle:
+            handle.write(source)
+        candidates[name] = ["node", path]
     values = {name: [] for name in candidates}
+    mismatches = {name: [] for name in candidates if name != "null"}
     expected_by_seed = {}
 
     with open("/tmp/makefun-null.cjs", "w", encoding="ascii") as handle:
@@ -97,15 +119,26 @@ def main():
                 values[name].append(elapsed)
                 if name == "null":
                     continue
-                with open(path, "r", encoding="utf-8") as handle:
-                    actual = json.load(handle)
+                try:
+                    with open(path, "r", encoding="utf-8") as handle:
+                        actual = json.load(handle)
+                except (FileNotFoundError, json.JSONDecodeError):
+                    mismatches[name].append(seed_index)
+                    continue
                 if actual != expected:
-                    raise RuntimeError(
-                        f"{name} differs for seed {seed_index}"
-                    )
+                    mismatches[name].append(seed_index)
 
     print("seed_hashes", len(set(expected_by_seed.values())), "of", len(expected_by_seed))
     for name, raw in values.items():
+        if name != "null":
+            print(
+                name,
+                "mismatches",
+                len(mismatches[name]),
+                mismatches[name][:12],
+            )
+            if mismatches[name]:
+                continue
         ordered = sorted(raw)
         trim = max(1, len(ordered) // 20)
         trimmed = ordered[trim:-trim]
