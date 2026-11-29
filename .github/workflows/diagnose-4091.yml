@@ -44,7 +44,9 @@ jobs:
           set -euo pipefail
           KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
           rm -rf /tmp/gen-input /tmp/gen-output
-          mkdir -p /tmp/gen-input /input /output
+          sudo mkdir -p /input /output
+          sudo chown "$(id -u):$(id -g)" /input /output
+          mkdir -p /tmp/gen-input
           seed="$(printf '%064x' 4091)"
           printf '{"schema":"agent-fun/instance-seed/v1","seed":"%s"}\n' "$seed" \
             > /tmp/gen-input/seed.json
