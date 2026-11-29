@@ -12,7 +12,7 @@ ZIG="${1:-zig}"
   -Wno-unknown-attributes -Wno-unused-label \
   -Wl,--gc-sections,-z,now,-s -DOUT_CAP=524544 \
   -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED \
-  -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE \
+  -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE -DUSE_EMIT16 \
   src/leviet_native.c -o d.node
 
 sha256sum d.node

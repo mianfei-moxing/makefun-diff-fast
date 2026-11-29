@@ -69,6 +69,11 @@ def main():
         "main-ts-native": (
             "require('" + os.path.join(workspace, "d.node") + "');\n"
         ),
+        "main-dlopen-ts": (
+            "process.dlopen({ exports: {} }, '"
+            + os.path.join(workspace, "d.node")
+            + "');\n"
+        ),
         "null-ts": "",
     }
     for name, source in entry_sources.items():
@@ -77,6 +82,19 @@ def main():
         with open(path, "w", encoding="ascii") as handle:
             handle.write(source)
         candidates[name] = ["node", path]
+    symlink_target = "/tmp/main-symlink-target.cjs"
+    symlink_entry = "/tmp/main-symlink-native.ts"
+    with open(symlink_target, "w", encoding="ascii") as handle:
+        handle.write("require('" + os.path.join(workspace, "d.node") + "');\n")
+    try:
+        os.remove(symlink_entry)
+    except FileNotFoundError:
+        pass
+    os.symlink(symlink_target, symlink_entry)
+    candidates["main-symlink-native"] = ["node", symlink_entry]
+    repo_symlink_entry = os.path.join(workspace, "main-link.ts")
+    if os.path.lexists(repo_symlink_entry):
+        candidates["repo-symlink-native"] = ["node", repo_symlink_entry]
     values = {name: [] for name in candidates}
     mismatches = {name: [] for name in candidates if name != "null"}
     expected_by_seed = {}

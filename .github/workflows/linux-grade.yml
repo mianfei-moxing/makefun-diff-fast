@@ -39,7 +39,7 @@ jobs:
             -Wno-unknown-attributes -Wno-unused-label \
             -Wl,--gc-sections,-z,now,-s -DOUT_CAP=524544 \
             -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED \
-            -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE \
+            -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE -DUSE_EMIT16 \
             src/leviet_native.c -o d.node
           sha256sum d.node
           ls -lh d.node
@@ -84,6 +84,26 @@ jobs:
             -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE
           build batch8 -Os "${BASE[@]}" -DUSE_SCAN_BATCH -DSCAN_BATCH=8
           build emit16 -Os "${BASE[@]}" -DUSE_EMIT16
+          build emit16-noalloc -Os \
+            -DOUT_CAP=524544 -DUSE_MAP_SHARED -DUSE_INPUT_LAZY \
+            -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_EMIT16
+          build emit16-ht17 -Os "${BASE[@]}" -DUSE_EMIT16 -DHT_BITS=17
+          build emit16-noalloc-ht17 -Os \
+            -DOUT_CAP=524544 -DUSE_MAP_SHARED -DUSE_INPUT_LAZY \
+            -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_EMIT16 \
+            -DHT_BITS=17
+          build emit16-cap128 -Os \
+            -DOUT_CAP=131072 -DUSE_MAP_SHARED -DUSE_INPUT_LAZY \
+            -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE \
+            -DUSE_OUTPUT_FALLOCATE -DUSE_EMIT16
+          build emit16-noalloc-cap128 -Os \
+            -DOUT_CAP=131072 -DUSE_MAP_SHARED -DUSE_INPUT_LAZY \
+            -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_EMIT16
+          build emit16-cap256 -Os \
+            -DOUT_CAP=262144 -DUSE_MAP_SHARED -DUSE_INPUT_LAZY \
+            -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE \
+            -DUSE_OUTPUT_FALLOCATE -DUSE_EMIT16
+          build emit16-o2 -O2 "${BASE[@]}" -DUSE_EMIT16
           build mulhash -Os "${BASE[@]}" -DUSE_MULHASH_FAST
           build crchor -Os "${BASE[@]}" -DUSE_CRC_XOR
           build ht17 -Os \
