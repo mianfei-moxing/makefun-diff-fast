@@ -69,3 +69,8 @@ jobs:
           node diagnose-4091.mjs \
             /tmp/gen-output/reference/expected.json \
             /tmp/answers-adhitya.json
+      - name: Sweep neighboring seeds for correctness
+        run: |
+          set -euo pipefail
+          KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
+          node sweep-safety.mjs "$KIT_DIR" "$GITHUB_WORKSPACE" 4060 80
