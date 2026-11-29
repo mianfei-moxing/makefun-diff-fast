@@ -62,9 +62,30 @@ jobs:
             -DUSE_CRC1 -DUSE_LINE_CACHE_A -DLINE_CACHE_BITS=9
           build cache512-o2 -O2 "${BASE[@]}" \
             -DUSE_LINE_CACHE_A -DLINE_CACHE_BITS=9
+      - name: Smoke every candidate
+        run: |
+          set -u
+          sudo mkdir -p /input /output
+          sudo chown "$(id -u):$(id -g)" /input /output
+          KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
+          rm -rf /tmp/smoke-input /tmp/smoke-output
+          mkdir -p /tmp/smoke-input
+          printf '{"schema":"agent-fun/instance-seed/v1","seed":"%064x"}\n' 6000 \
+            > /tmp/smoke-input/seed.json
+          MAKEFUN_INPUT_DIR=/tmp/smoke-input MAKEFUN_OUTPUT_DIR=/tmp/smoke-output \
+            node "$KIT_DIR/program/generator/draw.ts"
+          cp /tmp/smoke-output/input/cases.json /input/cases.json
+          for file in candidate-*.node; do
+            rm -f /output/answers.json /tmp/candidate.stderr
+            node "$file" >/dev/null 2>/tmp/candidate.stderr
+            status=$?
+            bytes=$(wc -c </output/answers.json 2>/dev/null || printf 0)
+            echo "$file status=$status bytes=$bytes"
+            cat /tmp/candidate.stderr
+          done
       - name: Run paired benchmark
         env:
-          BENCH_CANDIDATES: base,base-o2,cache256,cache512,cache1k,crc1,crc1-cache512,cache512-o2
+          BENCH_CANDIDATES: base,base-o2,cache256,cache512,cache1k,cache512-o2
         run: |
           set -euo pipefail
           sudo mkdir -p /input /output
