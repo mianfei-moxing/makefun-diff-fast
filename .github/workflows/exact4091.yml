@@ -136,7 +136,7 @@ jobs:
           if-no-files-found: warn
       - name: Paired correctness and benchmark
         env:
-          BENCH_CANDIDATES: exact
+          BENCH_CANDIDATES: base,exact
         run: |
           set -euo pipefail
           sudo mkdir -p /input /output
