@@ -817,6 +817,7 @@ static void emit_patch(uint32_t oldN, uint32_t newM, int isFirst, int isLast, in
   out_buf = g_out_map + g_out_written;
 #endif
   g_out_pos = 0;
+  out_ensure(128);
   out_buf[g_out_pos++] = isFirst ? '[' : ',';
   out_buf[g_out_pos++] = '"';
 
@@ -959,6 +960,14 @@ static inline uint32_t hash32_ge8(const uint8_t *p, uint32_t len) {
   p_hashes++;
 #endif
   return (uint32_t)_mm_crc32_u64(h, mixed);
+#elif defined(USE_CRC1)
+  uint64_t mixed = v0 ^ ((v1 << 21) | (v1 >> 43))
+                      ^ ((vm << 42) | (vm >> 22));
+  uint32_t h = (uint32_t)_mm_crc32_u64((uint64_t)len ^ (mixed >> 32), mixed);
+#ifdef ENABLE_PROF
+  p_hashes++;
+#endif
+  return h;
 #else
   uint64_t h = _mm_crc32_u64(len, v0);
   h = _mm_crc32_u64(h, v1);
@@ -1112,7 +1121,8 @@ __attribute__((target("avx2,bmi,popcnt,sse4.2")))
       (OUT_ID) = _id; \
     } \
   } else if (__builtin_expect(_len > 8, 1)) { \
-    (OUT_ID) = intern_a_hashed((OFF), _len, hash32_ge8(base + (OFF), _len), (IDX), end); \
+    uint32_t _h = hash32_ge8(base + (OFF), _len); \
+    CACHE_INTERN_A((OFF), _len, _h, (IDX), (OUT_ID)); \
   } else { \
     (OUT_ID) = intern_a_hashed((OFF), _len, hash32_crc32c(base + (OFF), _len, end), (IDX), end); \
   } \
@@ -1144,6 +1154,38 @@ static int64_t scan_old_avx2(uint32_t pos) {
   uint16_t s8_id[256];
   __builtin_memset(s8_len, 0, sizeof(s8_len));
   uint8_t * __restrict flA = id_fl;
+#ifdef USE_LINE_CACHE_A
+#ifndef LINE_CACHE_BITS
+#define LINE_CACHE_BITS 9
+#endif
+  enum { LINE_CACHE_SIZE = 1u << LINE_CACHE_BITS };
+  uint32_t c_off[LINE_CACHE_SIZE] __attribute__((aligned(32)));
+  uint32_t c_hash[LINE_CACHE_SIZE] __attribute__((aligned(32)));
+  uint16_t c_len[LINE_CACHE_SIZE];
+  uint16_t c_id[LINE_CACHE_SIZE];
+  __builtin_memset(c_off, 0xff, sizeof(c_off));
+#define CACHE_INTERN_A(OFF, LEN, HASH, IDX, OUT_ID) do { \
+  uint32_t _h = (HASH), _len = (LEN), _off = (OFF); \
+  uint32_t _ci = (_h ^ (_h >> LINE_CACHE_BITS) ^ (_len * 0x9e3779b1u)) & (LINE_CACHE_SIZE - 1); \
+  uint32_t _co = c_off[_ci]; \
+  if (__builtin_expect(_co != 0xffffffffu && c_hash[_ci] == _h && c_len[_ci] == _len, 1) && \
+      __builtin_expect(mem_eq_safe(base + _co, base + _off, _len, end), 1)) { \
+    uint16_t _id = c_id[_ci]; \
+    if (flA[_id] == FL_A1) flA[_id] = FL_A2; \
+    (OUT_ID) = (int)_id; \
+  } else { \
+    int _id = intern_a_hashed(_off, _len, _h, (IDX), end); \
+    if (_id >= 0) { \
+      c_off[_ci] = _off; c_hash[_ci] = _h; \
+      c_len[_ci] = (uint16_t)_len; c_id[_ci] = (uint16_t)_id; \
+    } \
+    (OUT_ID) = _id; \
+  } \
+} while (0)
+#else
+#define CACHE_INTERN_A(OFF, LEN, HASH, IDX, OUT_ID) \
+  ((OUT_ID) = intern_a_hashed((OFF), (LEN), (HASH), (IDX), end))
+#endif
 #ifdef USE_SCAN_BATCH
   ScanBatch batch;
   batch.n = 0;

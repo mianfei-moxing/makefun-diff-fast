@@ -1,0 +1,73 @@
+name: Line cache lab
+
+on:
+  push:
+    branches:
+      - cache-lab
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.4"
+      - name: Install Zig
+        run: |
+          python3 -m pip install --user ziglang==0.14.1
+          python3 -m ziglang version
+      - name: Fetch competition kit
+        run: |
+          mkdir -p /tmp/kit
+          cd /tmp/kit
+          curl -fsSL "https://make.fun/c/diff-speed-01-run-20261126/kit" | tar xz
+      - name: Build candidates
+        run: |
+          set -euo pipefail
+          BASE=(
+            -DOUT_CAP=524544
+            -DUSE_MAP_SHARED
+            -DUSE_INPUT_LAZY
+            -DUSE_INPUT_WILLNEED
+            -DUSE_MMAP_WORKSPACE
+            -DUSE_OUTPUT_FALLOCATE
+            -DUSE_EMIT16
+          )
+          build() {
+            name="$1"
+            opt="$2"
+            shift 2
+            python3 -m ziglang cc \
+              -target x86_64-linux-gnu \
+              "$opt" -mavx2 -msse4.2 -mcrc32 -std=c11 \
+              -fPIC -shared -nostdlib -ffreestanding -fno-builtin \
+              -fno-stack-protector -fno-plt -fno-asynchronous-unwind-tables \
+              -fno-ident -fvisibility=hidden -w \
+              -Wno-unknown-attributes -Wno-unused-label \
+              -Wl,--gc-sections,-z,now,-s \
+              "$@" src/leviet_native.c -o "candidate-$name.node"
+          }
+          build base -Os "${BASE[@]}"
+          build base-o2 -O2 "${BASE[@]}"
+          build cache256 -Os "${BASE[@]}" \
+            -DUSE_LINE_CACHE_A -DLINE_CACHE_BITS=8
+          build cache512 -Os "${BASE[@]}" \
+            -DUSE_LINE_CACHE_A -DLINE_CACHE_BITS=9
+          build cache1k -Os "${BASE[@]}" \
+            -DUSE_LINE_CACHE_A -DLINE_CACHE_BITS=10
+          build crc1 -Os "${BASE[@]}" -DUSE_CRC1
+          build crc1-cache512 -Os "${BASE[@]}" \
+            -DUSE_CRC1 -DUSE_LINE_CACHE_A -DLINE_CACHE_BITS=9
+          build cache512-o2 -O2 "${BASE[@]}" \
+            -DUSE_LINE_CACHE_A -DLINE_CACHE_BITS=9
+      - name: Run paired benchmark
+        env:
+          BENCH_CANDIDATES: base,base-o2,cache256,cache512,cache1k,crc1,crc1-cache512,cache512-o2
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /input /output
+          sudo chown "$(id -u):$(id -g)" /input /output
+          KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
+          python3 bench-focused.py "$KIT_DIR" "$GITHUB_WORKSPACE" 6000 48 16
