@@ -1838,6 +1838,20 @@ static int run_all_cases(int useAvx2) {
 #endif
     uint32_t endA = N - suf, endB = M - suf;
 #if defined(ENABLE_TRACE_IDS) && defined(ENABLE_PROF)
+    {
+      uint32_t ao = old_off[N - 1], bo = new_off[M - 1];
+      uint32_t al = old_off[N] - ao, bl = new_off[M] - bo;
+      uint64_t av = 0, bv = 0;
+      __builtin_memcpy(&av, g_in_base + ao, 8);
+      __builtin_memcpy(&bv, g_in_base + bo, 8);
+      uint32_t ah = (uint32_t)_mm_crc32_u64(al, av << ((8 - al) << 3));
+      uint32_t bh = hash32_crc32c(g_in_base + bo, bl, g_in_base + g_in_size);
+      pstr("LAST Aoff="); pu64(ao); pstr(" Alen="); pu64(al);
+      pstr(" Ahash="); pu64(ah); pstr(" Aslot="); pu64(ht_arr[ah & HT_MASK]);
+      pstr(" Boff="); pu64(bo); pstr(" Blen="); pu64(bl);
+      pstr(" Bhash="); pu64(bh); pstr(" Bslot="); pu64(ht_arr[bh & HT_MASK]);
+      pstr("\n");
+    }
     pstr("TRACE suffix N="); pu64(N); pstr(" M="); pu64(M);
     pstr(" pre="); pu64(pre); pstr(" suf="); pu64(suf); pstr("\n");
     for (uint32_t k = N > 20 ? N - 20 : 0; k < N; k++) {
