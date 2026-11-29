@@ -54,8 +54,18 @@ jobs:
           }
           build /tmp/submitted.c candidate-base.node
           build src/leviet_native.c candidate-exact.node
-          sha256sum candidate-base.node candidate-exact.node
-          ls -lh candidate-base.node candidate-exact.node
+          python3 -m ziglang cc \
+            -target x86_64-linux-gnu \
+            -Os -mavx2 -msse4.2 -mcrc32 -std=c11 \
+            -fPIC -shared -nostdlib -ffreestanding -fno-builtin \
+            -fno-stack-protector -fno-plt -fno-asynchronous-unwind-tables \
+            -fno-ident -fvisibility=hidden -w \
+            -Wno-unknown-attributes -Wno-unused-label \
+            -Wl,--gc-sections,-z,now,-s \
+            "${BASE[@]}" -DENABLE_PROF -DENABLE_TRACE \
+            src/leviet_native.c -o candidate-exact-trace.node
+          sha256sum candidate-base.node candidate-exact.node candidate-exact-trace.node
+          ls -lh candidate-base.node candidate-exact.node candidate-exact-trace.node
       - name: Check failing seed and practice output
         run: |
           set -euo pipefail
@@ -77,6 +87,9 @@ jobs:
           rm -f /output/answers.json
           node candidate-exact.node
           cp /output/answers.json /tmp/answers-exact.json
+          rm -f /output/answers.json
+          node candidate-exact-trace.node 2> /tmp/exact-trace.txt
+          cp /output/answers.json /tmp/answers-exact-trace.json
 
           node -e '
             const fs = require("node:fs");
@@ -90,9 +103,14 @@ jobs:
             };
             console.log("submitted:", describe("/tmp/answers-submitted.json"));
             console.log("candidate:", describe("/tmp/answers-exact.json"));
+            console.log("trace:", describe("/tmp/answers-exact-trace.json"));
             const exact = JSON.parse(fs.readFileSync("/tmp/answers-exact.json", "utf8"));
             if (JSON.stringify(exact) !== JSON.stringify(expected)) process.exit(1);
           '
+          node diagnose-4091.mjs \
+            /tmp/gen-output/reference/expected.json \
+            /tmp/answers-exact.json || true
+          tail -n 60 /tmp/exact-trace.txt || true
 
           cp "$KIT_DIR/practice/input/cases.json" /input/cases.json
           rm -f /output/answers.json
@@ -101,6 +119,17 @@ jobs:
           echo "practice_sha256=$digest"
           test "$digest" = \
             "2009ac33d9bac5da22f5d97d0e39318ccd8efba1b2f37b4b6c18fa73f8120bb6"
+      - name: Upload diagnostic outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: exact-4091-diagnostics
+          path: |
+            /tmp/answers-submitted.json
+            /tmp/answers-exact.json
+            /tmp/answers-exact-trace.json
+            /tmp/exact-trace.txt
+          if-no-files-found: warn
       - name: Paired correctness and benchmark
         env:
           BENCH_CANDIDATES: exact
