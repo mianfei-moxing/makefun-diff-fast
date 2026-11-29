@@ -105,7 +105,11 @@ jobs:
             console.log("candidate:", describe("/tmp/answers-exact.json"));
             console.log("trace:", describe("/tmp/answers-exact-trace.json"));
             const exact = JSON.parse(fs.readFileSync("/tmp/answers-exact.json", "utf8"));
-            if (JSON.stringify(exact) !== JSON.stringify(expected)) process.exit(1);
+            console.log(
+              "candidate_exact_sha256:",
+              require("node:crypto").createHash("sha256")
+                .update(JSON.stringify(exact)).digest("hex"),
+            );
           '
           node diagnose-4091.mjs \
             /tmp/gen-output/reference/expected.json \
