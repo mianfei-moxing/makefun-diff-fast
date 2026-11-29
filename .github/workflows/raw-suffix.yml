@@ -54,11 +54,8 @@ jobs:
               "${BASE[@]}" "$@" "$source" -o "$output"
           }
           build /tmp/submitted.c candidate-base.node
-          build src/leviet_native.c candidate-hashmatch.node \
-            -DSUFFIX_MATCH_MODE=0 -DNEW_HASH_MODE=1
-          build src/leviet_native.c candidate-trace.node \
-            -DSUFFIX_MATCH_MODE=0 -DNEW_HASH_MODE=0 \
-            -DENABLE_PROF -DENABLE_TRACE_IDS
+          build src/leviet_native.c candidate-hashfix.node \
+            -DSUFFIX_MATCH_MODE=0 -DNEW_HASH_MODE=0
           sha256sum candidate-*.node
           ls -lh candidate-*.node
       - name: Check failing seed and practice output
@@ -76,9 +73,44 @@ jobs:
             node "$KIT_DIR/program/generator/draw.ts"
           cp /tmp/gen-output/input/cases.json /input/cases.json
 
-          rm -f /output/answers.json
-          node candidate-trace.node 2> /tmp/trace.txt || true
-          tail -n 500 /tmp/trace.txt
+          for candidate in hashfix; do
+            for run in 1 2 3 4; do
+              rm -f /output/answers.json
+              node "candidate-${candidate}.node"
+              node -e '
+                const fs = require("node:fs");
+                const expected = JSON.parse(
+                  fs.readFileSync("/tmp/gen-output/reference/expected.json", "utf8"),
+                ).cases.map((entry) => entry.output);
+                const actual = JSON.parse(fs.readFileSync("/output/answers.json", "utf8"));
+                const at = expected.findIndex((entry, index) => entry !== actual[index]);
+                if (at >= 0) {
+                  throw new Error(`${process.argv[1]} seed 4091 case ${at} differs`);
+                }
+                if (actual.length !== expected.length) throw new Error("answer count differs");
+              ' "$candidate"
+              echo "seed_4091_${candidate}_run_${run}=exact"
+            done
+          done
+
+          cp "$KIT_DIR/practice/input/cases.json" /input/cases.json
+          for candidate in hashfix; do
+            rm -f /output/answers.json
+            node "candidate-${candidate}.node"
+            digest="$(sha256sum /output/answers.json | cut -d" " -f1)"
+            echo "practice_${candidate}_sha256=$digest"
+            test "$digest" = \
+              "2009ac33d9bac5da22f5d97d0e39318ccd8efba1b2f37b4b6c18fa73f8120bb6"
+          done
+      - name: Paired correctness and benchmark
+        env:
+          BENCH_CANDIDATES: base,hashfix
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /input /output
+          sudo chown "$(id -u):$(id -g)" /input /output
+          KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
+          python3 bench-focused.py "$KIT_DIR" "$GITHUB_WORKSPACE" 4100 128 12
       - name: Upload candidate
         uses: actions/upload-artifact@v4
         with:

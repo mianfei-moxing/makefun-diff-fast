@@ -993,8 +993,8 @@ static inline uint32_t hash32_crc32c(const uint8_t *p, uint32_t len, const uint8
     h = _mm_crc32_u64(h, v0 << ((8 - len) << 3));
   } else {
     uint64_t v0 = 0;
-    for (uint32_t i = 0; i < len; i++) v0 = (v0 << 8) | p[i];
-    h = _mm_crc32_u64(h, v0);
+    for (uint32_t i = 0; i < len; i++) v0 |= (uint64_t)p[i] << (i << 3);
+    h = _mm_crc32_u64(h, v0 << ((8 - len) << 3));
   }
   return (uint32_t)h;
 }
