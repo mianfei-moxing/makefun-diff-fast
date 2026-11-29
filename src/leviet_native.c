@@ -1720,6 +1720,21 @@ static int run_all_cases(int useAvx2) {
     uint32_t suf = 0, remN = N - pre, remM = M - pre;
     while (suf < remN && suf < remM && arr_a[N - 1 - suf] == arr_b[M - 1 - suf]) suf++;
     uint32_t endA = N - suf, endB = M - suf;
+#ifdef ENABLE_TRACE
+    pstr("TRACE suffix N="); pu64(N); pstr(" M="); pu64(M);
+    pstr(" pre="); pu64(pre); pstr(" suf="); pu64(suf);
+    pstr(" tailA=");
+    for (uint32_t k = N > 15 ? N - 15 : 0; k < N; k++) {
+      if (k > (N > 15 ? N - 15 : 0)) pstr(",");
+      pu64(arr_a[k]);
+    }
+    pstr(" tailB=");
+    for (uint32_t k = M > 15 ? M - 15 : 0; k < M; k++) {
+      if (k > (M > 15 ? M - 15 : 0)) pstr(",");
+      pu64(arr_b[k]);
+    }
+    pstr("\n");
+#endif
 
     g_chg_cnt = 0; g_tot_del = 0; g_tot_ins = 0;
     g_cur_o = pre; g_cur_p = pre;
