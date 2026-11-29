@@ -62,6 +62,21 @@ def main():
         with open(path, "w", encoding="ascii") as handle:
             handle.write(source)
         candidates[name] = ["node", path]
+    entry_sources = {
+        "main-cjs-native": (
+            "require('" + os.path.join(workspace, "d.node") + "');\n"
+        ),
+        "main-ts-native": (
+            "require('" + os.path.join(workspace, "d.node") + "');\n"
+        ),
+        "null-ts": "",
+    }
+    for name, source in entry_sources.items():
+        suffix = ".ts" if "-ts-" in name or name.startswith("null-ts") else ".cjs"
+        path = f"/tmp/{name}{suffix}"
+        with open(path, "w", encoding="ascii") as handle:
+            handle.write(source)
+        candidates[name] = ["node", path]
     values = {name: [] for name in candidates}
     mismatches = {name: [] for name in candidates if name != "null"}
     expected_by_seed = {}
@@ -117,7 +132,7 @@ def main():
                     pass
                 elapsed = child_cpu_us(candidates[name], workspace)
                 values[name].append(elapsed)
-                if name == "null":
+                if name.startswith("null"):
                     continue
                 try:
                     with open(path, "r", encoding="utf-8") as handle:
@@ -130,7 +145,7 @@ def main():
 
     print("seed_hashes", len(set(expected_by_seed.values())), "of", len(expected_by_seed))
     for name, raw in values.items():
-        if name != "null":
+        if not name.startswith("null"):
             print(
                 name,
                 "mismatches",
