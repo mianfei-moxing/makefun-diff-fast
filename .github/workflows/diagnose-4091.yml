@@ -1,0 +1,57 @@
+name: Diagnose seed 4091
+
+on:
+  push:
+    branches:
+      - diagnose-4091
+  workflow_dispatch:
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.4"
+      - name: Install Zig
+        run: |
+          python3 -m pip install --user ziglang==0.14.1
+          python3 -m ziglang version
+      - name: Fetch competition kit
+        run: |
+          mkdir -p /tmp/kit
+          cd /tmp/kit
+          curl -fsSL "https://make.fun/c/diff-speed-01-run-20261126/kit" | tar xz
+      - name: Build submitted candidate
+        run: |
+          python3 -m ziglang cc \
+            -target x86_64-linux-gnu \
+            -Os -mavx2 -msse4.2 -mcrc32 -std=c11 \
+            -fPIC -shared -nostdlib -ffreestanding -fno-builtin \
+            -fno-stack-protector -fno-plt -fno-asynchronous-unwind-tables \
+            -fno-ident -fvisibility=hidden -w \
+            -Wno-unknown-attributes -Wno-unused-label \
+            -Wl,--gc-sections,-z,now,-s \
+            -DOUT_CAP=524544 \
+            -DUSE_MAP_SHARED -DUSE_INPUT_LAZY -DUSE_INPUT_WILLNEED \
+            -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE \
+            src/leviet_native.c -o d.node
+          sha256sum d.node
+      - name: Generate seed and diagnose
+        run: |
+          set -euo pipefail
+          KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
+          rm -rf /tmp/gen-input /tmp/gen-output
+          mkdir -p /tmp/gen-input /input /output
+          seed="$(printf '%064x' 4091)"
+          printf '{"schema":"agent-fun/instance-seed/v1","seed":"%s"}\n' "$seed" \
+            > /tmp/gen-input/seed.json
+          MAKEFUN_INPUT_DIR=/tmp/gen-input MAKEFUN_OUTPUT_DIR=/tmp/gen-output \
+            node "$KIT_DIR/program/generator/draw.ts"
+          cp /tmp/gen-output/input/cases.json /input/cases.json
+          node d.node
+          node diagnose-4091.mjs \
+            /tmp/gen-output/reference/expected.json \
+            /output/answers.json
