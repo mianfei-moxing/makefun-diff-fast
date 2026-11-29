@@ -62,13 +62,11 @@ jobs:
           build bss -Os "${BASE[@]}"
           build bss-o2 -O2 "${BASE[@]}"
           build bss-o3 -O3 "${BASE[@]}"
-          build bss-o3-sep -O3 "${BASE[@]}" \
-            -Wl,-z,noseparate-code
           ls -lh candidate-*.node
           size candidate-*.node
       - name: Paired benchmark
         env:
-          BENCH_CANDIDATES: base,lazy,bss,bss-o2,bss-o3,bss-o3-sep
+          BENCH_CANDIDATES: base,lazy,bss,bss-o2,bss-o3
         run: |
           set -euo pipefail
           sudo mkdir -p /input /output
