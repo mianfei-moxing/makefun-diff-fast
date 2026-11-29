@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import json
+import math
 import os
 import pathlib
 import resource
@@ -35,6 +36,42 @@ def trimmed_mean(values):
     ordered = sorted(values)
     trim = max(1, len(ordered) // 20)
     return statistics.mean(ordered[trim:-trim])
+
+
+def paired_net_stats(blocks, name):
+    base_net = []
+    candidate_net = []
+    relative_gains = []
+    for block in blocks:
+        null_us = block["null"]
+        base_us = max(0.0, block["base"] - null_us)
+        candidate_us = max(0.0, block[name] - null_us)
+        base_net.append(base_us)
+        candidate_net.append(candidate_us)
+        if base_us > 0:
+            relative_gains.append((base_us - candidate_us) / base_us)
+
+    differences = [
+        base_us - candidate_us
+        for base_us, candidate_us in zip(base_net, candidate_net)
+    ]
+    mean_difference = statistics.mean(differences)
+    stdev = statistics.stdev(differences)
+    standard_error = stdev / math.sqrt(len(differences))
+    t_statistic = mean_difference / standard_error if standard_error else math.inf
+    one_sided_p = 0.5 * (1.0 - math.erf(t_statistic / math.sqrt(2.0)))
+    margin = 1.96 * standard_error
+    return {
+        "base_net": median(base_net),
+        "candidate_net": median(candidate_net),
+        "median_gain_pct": 100.0 * median(relative_gains),
+        "mean_gain_us": mean_difference,
+        "ci95_low_us": mean_difference - margin,
+        "ci95_high_us": mean_difference + margin,
+        "wins": sum(difference > 0 for difference in differences),
+        "samples": len(differences),
+        "one_sided_p": one_sided_p,
+    }
 
 
 def main():
@@ -121,6 +158,29 @@ def main():
             round(min(raw), 1),
             "max_us",
             round(max(raw), 1),
+        )
+
+    print("paired_net_of_null")
+    for name in wanted:
+        stats = paired_net_stats(blocks, name)
+        print(
+            name,
+            "base_net_us",
+            round(stats["base_net"], 1),
+            "candidate_net_us",
+            round(stats["candidate_net"], 1),
+            "median_gain_pct",
+            round(stats["median_gain_pct"], 3),
+            "mean_gain_us",
+            round(stats["mean_gain_us"], 3),
+            "ci95_us",
+            (round(stats["ci95_low_us"], 3), round(stats["ci95_high_us"], 3)),
+            "wins",
+            stats["wins"],
+            "of",
+            stats["samples"],
+            "one_sided_p",
+            f"{stats['one_sided_p']:.6g}",
         )
 
     print("paired_speedup_vs_base")
