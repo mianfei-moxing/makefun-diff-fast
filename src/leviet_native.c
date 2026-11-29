@@ -1775,7 +1775,15 @@ static int run_all_cases(int useAvx2) {
     uint32_t pre = 0;
     while (pre < N && pre < M && arr_a[pre] == arr_b[pre]) pre++;
     uint32_t suf = 0, remN = N - pre, remM = M - pre;
-    while (suf < remN && suf < remM && arr_a[N - 1 - suf] == arr_b[M - 1 - suf]) suf++;
+    while (suf < remN && suf < remM) {
+      uint32_t ai = N - 1 - suf, bj = M - 1 - suf;
+      if (arr_a[ai] == arr_b[bj]) { suf++; continue; }
+      uint32_t ao = old_off[ai], bo = new_off[bj];
+      uint32_t al = old_off[ai + 1] - ao, bl = new_off[bj + 1] - bo;
+      if (al != bl ||
+          !mem_eq_safe(g_in_base + ao, g_in_base + bo, al, g_in_base + g_in_size)) break;
+      suf++;
+    }
     uint32_t endA = N - suf, endB = M - suf;
 
     g_chg_cnt = 0; g_tot_del = 0; g_tot_ins = 0;
