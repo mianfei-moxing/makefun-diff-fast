@@ -18,6 +18,10 @@
 #define SUFFIX_MATCH_MODE 1
 #endif
 
+#ifndef NEW_HASH_MODE
+#define NEW_HASH_MODE 0
+#endif
+
 __attribute__((visibility("hidden")))
 void *memcpy(void *dst, const void *src, size_t n) {
   void *d = dst;
@@ -1055,6 +1059,9 @@ static inline int intern_b_avx2(uint32_t off, uint32_t len, uint32_t lineIdx, ui
   if (__builtin_expect(len > 65535, 0)) return -1;
   const uint8_t *base = g_in_base;
   uint32_t h = hash32_crc32c(base + off, len, end);
+#if NEW_HASH_MODE == 1
+  if (len > 8) h = hash32_ge8(base + off, len);
+#endif
   uint32_t slot = h & HT_MASK;
   uint32_t hiTag = (h & 0xffff0000u) | 0x80000000u;
   uint32_t *ht = ht_arr;

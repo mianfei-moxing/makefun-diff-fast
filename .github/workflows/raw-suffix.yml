@@ -54,9 +54,8 @@ jobs:
               "${BASE[@]}" "$@" "$source" -o "$output"
           }
           build /tmp/submitted.c candidate-base.node
-          build src/leviet_native.c candidate-fallback.node -DSUFFIX_MATCH_MODE=1
-          build src/leviet_native.c candidate-suffix2.node -DSUFFIX_MATCH_MODE=2
-          build src/leviet_native.c candidate-suffix3.node -DSUFFIX_MATCH_MODE=3
+          build src/leviet_native.c candidate-hashmatch.node \
+            -DSUFFIX_MATCH_MODE=0 -DNEW_HASH_MODE=1
           sha256sum candidate-*.node
           ls -lh candidate-*.node
       - name: Check failing seed and practice output
@@ -74,7 +73,7 @@ jobs:
             node "$KIT_DIR/program/generator/draw.ts"
           cp /tmp/gen-output/input/cases.json /input/cases.json
 
-          for candidate in fallback suffix2 suffix3; do
+          for candidate in hashmatch; do
             for run in 1 2 3 4; do
               rm -f /output/answers.json
               node "candidate-${candidate}.node"
@@ -95,7 +94,7 @@ jobs:
           done
 
           cp "$KIT_DIR/practice/input/cases.json" /input/cases.json
-          for candidate in fallback suffix2 suffix3; do
+          for candidate in hashmatch; do
             rm -f /output/answers.json
             node "candidate-${candidate}.node"
             digest="$(sha256sum /output/answers.json | cut -d" " -f1)"
@@ -105,7 +104,7 @@ jobs:
           done
       - name: Paired correctness and benchmark
         env:
-          BENCH_CANDIDATES: base,fallback,suffix2,suffix3
+          BENCH_CANDIDATES: base,hashmatch
         run: |
           set -euo pipefail
           sudo mkdir -p /input /output
