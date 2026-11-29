@@ -42,6 +42,7 @@ jobs:
           build() {
             source="$1"
             output="$2"
+            shift 2
             python3 -m ziglang cc \
               -target x86_64-linux-gnu \
               -Os -mavx2 -msse4.2 -mcrc32 -std=c11 \
@@ -50,12 +51,14 @@ jobs:
               -fno-ident -fvisibility=hidden -w \
               -Wno-unknown-attributes -Wno-unused-label \
               -Wl,--gc-sections,-z,now,-s \
-              "${BASE[@]}" "$source" -o "$output"
+              "${BASE[@]}" "$@" "$source" -o "$output"
           }
           build /tmp/submitted.c candidate-base.node
-          build src/leviet_native.c candidate-rawsuffix.node
-          sha256sum candidate-base.node candidate-rawsuffix.node
-          ls -lh candidate-base.node candidate-rawsuffix.node
+          build src/leviet_native.c candidate-fallback.node -DSUFFIX_MATCH_MODE=1
+          build src/leviet_native.c candidate-suffix2.node -DSUFFIX_MATCH_MODE=2
+          build src/leviet_native.c candidate-suffix3.node -DSUFFIX_MATCH_MODE=3
+          sha256sum candidate-*.node
+          ls -lh candidate-*.node
       - name: Check failing seed and practice output
         run: |
           set -euo pipefail
@@ -71,32 +74,38 @@ jobs:
             node "$KIT_DIR/program/generator/draw.ts"
           cp /tmp/gen-output/input/cases.json /input/cases.json
 
-          for run in 1 2 3 4; do
-            rm -f /output/answers.json
-            node candidate-rawsuffix.node
-            node -e '
-              const fs = require("node:fs");
-              const expected = JSON.parse(
-                fs.readFileSync("/tmp/gen-output/reference/expected.json", "utf8"),
-              ).cases.map((entry) => entry.output);
-              const actual = JSON.parse(fs.readFileSync("/output/answers.json", "utf8"));
-              const at = expected.findIndex((entry, index) => entry !== actual[index]);
-              if (at >= 0) throw new Error(`seed 4091 case ${at} differs`);
-              if (actual.length !== expected.length) throw new Error("answer count differs");
-            '
-            echo "seed_4091_run_${run}=exact"
+          for candidate in fallback suffix2 suffix3; do
+            for run in 1 2 3 4; do
+              rm -f /output/answers.json
+              node "candidate-${candidate}.node"
+              node -e '
+                const fs = require("node:fs");
+                const expected = JSON.parse(
+                  fs.readFileSync("/tmp/gen-output/reference/expected.json", "utf8"),
+                ).cases.map((entry) => entry.output);
+                const actual = JSON.parse(fs.readFileSync("/output/answers.json", "utf8"));
+                const at = expected.findIndex((entry, index) => entry !== actual[index]);
+                if (at >= 0) {
+                  throw new Error(`${process.argv[1]} seed 4091 case ${at} differs`);
+                }
+                if (actual.length !== expected.length) throw new Error("answer count differs");
+              ' "$candidate"
+              echo "seed_4091_${candidate}_run_${run}=exact"
+            done
           done
 
           cp "$KIT_DIR/practice/input/cases.json" /input/cases.json
-          rm -f /output/answers.json
-          node candidate-rawsuffix.node
-          digest="$(sha256sum /output/answers.json | cut -d" " -f1)"
-          echo "practice_sha256=$digest"
-          test "$digest" = \
-            "2009ac33d9bac5da22f5d97d0e39318ccd8efba1b2f37b4b6c18fa73f8120bb6"
+          for candidate in fallback suffix2 suffix3; do
+            rm -f /output/answers.json
+            node "candidate-${candidate}.node"
+            digest="$(sha256sum /output/answers.json | cut -d" " -f1)"
+            echo "practice_${candidate}_sha256=$digest"
+            test "$digest" = \
+              "2009ac33d9bac5da22f5d97d0e39318ccd8efba1b2f37b4b6c18fa73f8120bb6"
+          done
       - name: Paired correctness and benchmark
         env:
-          BENCH_CANDIDATES: base,rawsuffix
+          BENCH_CANDIDATES: base,fallback,suffix2,suffix3
         run: |
           set -euo pipefail
           sudo mkdir -p /input /output
@@ -106,6 +115,6 @@ jobs:
       - name: Upload candidate
         uses: actions/upload-artifact@v4
         with:
-          name: raw-suffix-d-node
-          path: candidate-rawsuffix.node
+          name: raw-suffix-candidates
+          path: candidate-*.node
           if-no-files-found: error
