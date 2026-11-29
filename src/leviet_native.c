@@ -993,8 +993,8 @@ static inline uint32_t hash32_crc32c(const uint8_t *p, uint32_t len, const uint8
     h = _mm_crc32_u64(h, v0 << ((8 - len) << 3));
   } else {
     uint64_t v0 = 0;
-    for (uint32_t i = 0; i < len; i++) v0 |= (uint64_t)p[i] << (i << 3);
-    h = _mm_crc32_u64(h, v0 << ((8 - len) << 3));
+    for (uint32_t i = 0; i < len; i++) v0 = (v0 << 8) | p[i];
+    h = _mm_crc32_u64(h, v0);
   }
   return (uint32_t)h;
 }
@@ -1833,6 +1833,16 @@ static int run_all_cases(int useAvx2) {
         while (suf < remN && suf < remM && arr_a[N - 1 - suf] == arr_b[M - 1 - suf]) suf++;
       }
     }
+#elif SUFFIX_MATCH_MODE == 4
+    if (N && M && arr_a[N - 1] != arr_b[M - 1]) {
+      uint32_t ao = old_off[N - 1], bo = new_off[M - 1];
+      uint32_t al = old_off[N] - ao, bl = new_off[M] - bo;
+      if (al == bl &&
+          mem_eq_safe(g_in_base + ao, g_in_base + bo, al, g_in_base + g_in_size)) {
+        arr_b[M - 1] = arr_a[N - 1];
+      }
+    }
+    while (suf < remN && suf < remM && arr_a[N - 1 - suf] == arr_b[M - 1 - suf]) suf++;
 #else
     while (suf < remN && suf < remM && arr_a[N - 1 - suf] == arr_b[M - 1 - suf]) suf++;
 #endif
