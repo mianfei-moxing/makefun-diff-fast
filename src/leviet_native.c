@@ -1078,6 +1078,13 @@ static inline int intern_b_avx2(uint32_t off, uint32_t len, uint32_t lineIdx, ui
       ht[slot] = hiTag | id;
       id_pos[id] = (uint16_t)lineIdx;
       id_fl[id]  = FL_B1;
+#ifdef ENABLE_TRACE_IDS
+      if (lineIdx >= 38820) {
+        pstr("B NEW idx="); pu64(lineIdx); pstr(" off="); pu64(off);
+        pstr(" len="); pu64(len); pstr(" hash="); pu64(h);
+        pstr(" id="); pu64(id); pstr("\n");
+      }
+#endif
       return (int)id;
     }
     if ((e & 0xffff0000u) == hiTag) {
@@ -1087,6 +1094,13 @@ static inline int intern_b_avx2(uint32_t off, uint32_t len, uint32_t lineIdx, ui
       uint32_t k = id_pos[id];
       uint32_t ko = offs[k];
       if (offs[k + 1] - ko == len && mem_eq_safe(base + ko, base + off, len, end)) {
+#ifdef ENABLE_TRACE_IDS
+        if (lineIdx >= 38820) {
+          pstr("B HIT idx="); pu64(lineIdx); pstr(" off="); pu64(off);
+          pstr(" len="); pu64(len); pstr(" hash="); pu64(h);
+          pstr(" id="); pu64(id); pstr("\n");
+        }
+#endif
         if (fl == FL_A1) {
           *predA = (uint32_t)id_pos[id] + 1;
           id_pos[id] = (uint16_t)lineIdx;
@@ -1823,6 +1837,20 @@ static int run_all_cases(int useAvx2) {
     while (suf < remN && suf < remM && arr_a[N - 1 - suf] == arr_b[M - 1 - suf]) suf++;
 #endif
     uint32_t endA = N - suf, endB = M - suf;
+#if defined(ENABLE_TRACE_IDS) && defined(ENABLE_PROF)
+    pstr("TRACE suffix N="); pu64(N); pstr(" M="); pu64(M);
+    pstr(" pre="); pu64(pre); pstr(" suf="); pu64(suf); pstr("\n");
+    for (uint32_t k = N > 20 ? N - 20 : 0; k < N; k++) {
+      pstr("TAIL "); pu64(k); pstr(" A="); pu64(arr_a[k]);
+      pstr(" B="); pu64(arr_b[M - (N - k)]);
+      pstr(" lenA="); pu64(old_off[k + 1] - old_off[k]);
+      pstr(" lenB="); pu64(new_off[M - (N - k) + 1] - new_off[M - (N - k)]);
+      pstr(" eq=");
+      pu64(mem_eq_safe(g_in_base + old_off[k], g_in_base + new_off[M - (N - k)],
+                       old_off[k + 1] - old_off[k], g_in_base + g_in_size));
+      pstr("\n");
+    }
+#endif
 
     g_chg_cnt = 0; g_tot_del = 0; g_tot_ins = 0;
     g_cur_o = pre; g_cur_p = pre;
