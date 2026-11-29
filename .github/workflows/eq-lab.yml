@@ -1,0 +1,91 @@
+name: Equality lab
+
+on:
+  push:
+    branches:
+      - eq-lab
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.4"
+      - name: Install Zig
+        run: |
+          python3 -m pip install --user ziglang==0.14.1
+          python3 -m ziglang version
+      - name: Fetch competition kit
+        run: |
+          mkdir -p /tmp/kit
+          cd /tmp/kit
+          curl -fsSL "https://make.fun/c/diff-speed-01-run-20261126/kit" | tar xz
+      - name: Build candidates
+        run: |
+          set -euo pipefail
+          BASE=(
+            -DOUT_CAP=524544
+            -DUSE_MAP_SHARED
+            -DUSE_INPUT_LAZY
+            -DUSE_INPUT_WILLNEED
+            -DUSE_MMAP_WORKSPACE
+            -DUSE_OUTPUT_FALLOCATE
+            -DUSE_EMIT16
+          )
+          build() {
+            name="$1"
+            opt="$2"
+            shift 2
+            python3 -m ziglang cc \
+              -target x86_64-linux-gnu \
+              "$opt" -mavx2 -msse4.2 -mcrc32 -std=c11 \
+              -fPIC -shared -nostdlib -ffreestanding -fno-builtin \
+              -fno-stack-protector -fno-plt -fno-asynchronous-unwind-tables \
+              -fno-ident -fvisibility=hidden -w \
+              -Wno-unknown-attributes -Wno-unused-label \
+              -Wl,--gc-sections,-z,now,-s \
+              "$@" src/leviet_native.c -o "candidate-$name.node"
+          }
+          build base -Os "${BASE[@]}"
+          build base-o2 -O2 "${BASE[@]}"
+          build eq -Os "${BASE[@]}" -DUSE_FAST_EQ
+          build eq-o2 -O2 "${BASE[@]}" -DUSE_FAST_EQ
+          build eq-o3 -O3 "${BASE[@]}" -DUSE_FAST_EQ
+          build eq-nowill -Os \
+            -DOUT_CAP=524544 -DUSE_MAP_SHARED -DUSE_INPUT_LAZY \
+            -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE \
+            -DUSE_EMIT16 -DUSE_FAST_EQ
+          build eq-ht17 -Os "${BASE[@]}" -DUSE_FAST_EQ -DHT_BITS=17
+      - name: Smoke every candidate
+        run: |
+          set -u
+          sudo mkdir -p /input /output
+          sudo chown "$(id -u):$(id -g)" /input /output
+          KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
+          rm -rf /tmp/smoke-input /tmp/smoke-output
+          mkdir -p /tmp/smoke-input
+          printf '{"schema":"agent-fun/instance-seed/v1","seed":"%064x"}\n' 6100 \
+            > /tmp/smoke-input/seed.json
+          MAKEFUN_INPUT_DIR=/tmp/smoke-input MAKEFUN_OUTPUT_DIR=/tmp/smoke-output \
+            node "$KIT_DIR/program/generator/draw.ts"
+          cp /tmp/smoke-output/input/cases.json /input/cases.json
+          for file in candidate-*.node; do
+            rm -f /output/answers.json /tmp/candidate.stderr
+            node "$file" >/dev/null 2>/tmp/candidate.stderr
+            status=$?
+            bytes=$(wc -c </output/answers.json 2>/dev/null || printf 0)
+            echo "$file status=$status bytes=$bytes"
+            cat /tmp/candidate.stderr
+          done
+      - name: Run paired benchmark
+        env:
+          BENCH_CANDIDATES: base,base-o2,eq,eq-o2,eq-o3,eq-nowill,eq-ht17
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /input /output
+          sudo chown "$(id -u):$(id -g)" /input /output
+          KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
+          python3 bench-focused.py "$KIT_DIR" "$GITHUB_WORKSPACE" 6200 64 16

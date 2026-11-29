@@ -817,6 +817,7 @@ static void emit_patch(uint32_t oldN, uint32_t newM, int isFirst, int isLast, in
   out_buf = g_out_map + g_out_written;
 #endif
   g_out_pos = 0;
+  out_ensure(128);
   out_buf[g_out_pos++] = isFirst ? '[' : ',';
   out_buf[g_out_pos++] = '"';
 
@@ -903,6 +904,20 @@ static inline int mem_eq_safe(const uint8_t *a, const uint8_t *b, uint32_t len, 
       return ((a0 ^ b0) | (a1 ^ b1)) == 0;
     }
     uint32_t i = 0;
+#ifdef USE_FAST_EQ
+    while (i + 16 <= len) {
+      __m128i va = _mm_loadu_si128((const __m128i *)(a + i));
+      __m128i vb = _mm_loadu_si128((const __m128i *)(b + i));
+      if ((uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(va, vb)) != 0xffffu) return 0;
+      i += 16;
+    }
+    if (i < len) {
+      __m128i va = _mm_loadu_si128((const __m128i *)(a + len - 16));
+      __m128i vb = _mm_loadu_si128((const __m128i *)(b + len - 16));
+      return (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(va, vb)) == 0xffffu;
+    }
+    return 1;
+#else
     while (i + 16 <= len) {
       uint64_t a0, b0, a1, b1;
       __builtin_memcpy(&a0, a + i, 8); __builtin_memcpy(&b0, b + i, 8);
@@ -914,6 +929,7 @@ static inline int mem_eq_safe(const uint8_t *a, const uint8_t *b, uint32_t len, 
     __builtin_memcpy(&a0, a + len - 16, 8); __builtin_memcpy(&b0, b + len - 16, 8);
     __builtin_memcpy(&a1, a + len - 8, 8); __builtin_memcpy(&b1, b + len - 8, 8);
     return ((a0 ^ b0) | (a1 ^ b1)) == 0;
+#endif
   }
   for (uint32_t i = 0; i < len; i++) if (a[i] != b[i]) return 0;
   return 1;
