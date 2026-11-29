@@ -1,0 +1,164 @@
+name: Focused lab
+
+on:
+  push:
+    branches:
+      - focused-lab
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.4"
+      - name: Install Zig
+        run: |
+          python3 -m pip install --user ziglang==0.14.1
+          python3 -m ziglang version
+      - name: Fetch competition kit
+        run: |
+          mkdir -p /tmp/kit
+          cd /tmp/kit
+          curl -fsSL "https://make.fun/c/diff-speed-01-run-20261126/kit" | tar xz
+      - name: Build candidates
+        run: |
+          set -euo pipefail
+          BASE=(
+            -DOUT_CAP=524544
+            -DUSE_MAP_SHARED
+            -DUSE_INPUT_LAZY
+            -DUSE_INPUT_WILLNEED
+            -DUSE_MMAP_WORKSPACE
+            -DUSE_OUTPUT_FALLOCATE
+          )
+          build() {
+            name="$1"
+            opt="$2"
+            shift 2
+            python3 -m ziglang cc \
+              -target x86_64-linux-gnu \
+              "$opt" -mavx2 -msse4.2 -mcrc32 -std=c11 \
+              -fPIC -shared -nostdlib -ffreestanding -fno-builtin \
+              -fno-stack-protector -fno-plt -fno-asynchronous-unwind-tables \
+              -fno-ident -fvisibility=hidden -w \
+              -Wno-unknown-attributes -Wno-unused-label \
+              -Wl,--gc-sections,-z,now,-s \
+              "$@" src/leviet_native.c -o "candidate-$name.node"
+          }
+          build base -Os "${BASE[@]}"
+          build o2 -O2 "${BASE[@]}"
+          build o3 -O3 "${BASE[@]}"
+          build oz -Oz "${BASE[@]}"
+          build nowill -Os \
+            -DOUT_CAP=524544 -DUSE_MAP_SHARED -DUSE_INPUT_LAZY \
+            -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE
+          build noalloc -Os \
+            -DOUT_CAP=524544 -DUSE_MAP_SHARED -DUSE_INPUT_LAZY \
+            -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE
+          build emit16 -Os "${BASE[@]}" -DUSE_EMIT16
+          build emit16-o2 -O2 "${BASE[@]}" -DUSE_EMIT16
+          build emit16-noalloc-ht17 -Os \
+            -DOUT_CAP=524544 -DUSE_MAP_SHARED -DUSE_INPUT_LAZY \
+            -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE -DUSE_EMIT16 \
+            -DHT_BITS=17
+          build ht17 -Os "${BASE[@]}" -DHT_BITS=17
+      - name: Run paired benchmark
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /input /output
+          sudo chown "$(id -u):$(id -g)" /input /output
+          KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
+          python3 bench-focused.py "$KIT_DIR" "$GITHUB_WORKSPACE" 4000 64 20
+
+  profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.4"
+      - name: Install Zig
+        run: |
+          python3 -m pip install --user ziglang==0.14.1
+          python3 -m ziglang version
+      - name: Fetch competition kit
+        run: |
+          mkdir -p /tmp/kit
+          cd /tmp/kit
+          curl -fsSL "https://make.fun/c/diff-speed-01-run-20261126/kit" | tar xz
+      - name: Build profiling candidate
+        run: |
+          python3 -m ziglang cc \
+            -target x86_64-linux-gnu \
+            -Os -mavx2 -msse4.2 -mcrc32 -std=c11 \
+            -fPIC -shared -nostdlib -ffreestanding -fno-builtin \
+            -fno-stack-protector -fno-plt -fno-asynchronous-unwind-tables \
+            -fno-ident -fvisibility=hidden -w \
+            -Wno-unknown-attributes -Wno-unused-label \
+            -Wl,--gc-sections,-z,now,-s \
+            -DOUT_CAP=524544 -DUSE_MAP_SHARED -DUSE_INPUT_LAZY \
+            -DUSE_INPUT_WILLNEED -DUSE_MMAP_WORKSPACE \
+            -DUSE_OUTPUT_FALLOCATE -DUSE_EMIT16 -DENABLE_PROF \
+            src/leviet_native.c -o profile.node
+      - name: Profile generated seeds
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /input /output
+          sudo chown "$(id -u):$(id -g)" /input /output
+          KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
+          python3 - "$KIT_DIR" <<'PY'
+          import os
+          import re
+          import shutil
+          import subprocess
+          import sys
+
+          kit = sys.argv[1]
+          fields = ("total", "mmap", "scanA", "scanB", "lis", "gaps", "emit")
+          totals = {key: 0 for key in fields}
+          hashes = 0
+          probes = 0
+          seeds = 32
+          for seed_index in range(5000, 5000 + seeds):
+              seed = f"{seed_index:064x}"
+              shutil.rmtree("/tmp/prof-input", ignore_errors=True)
+              shutil.rmtree("/tmp/prof-output", ignore_errors=True)
+              os.makedirs("/tmp/prof-input")
+              with open("/tmp/prof-input/seed.json", "w", encoding="ascii") as f:
+                  f.write('{"schema":"agent-fun/instance-seed/v1","seed":"' + seed + '"}\n')
+              env = os.environ.copy()
+              env["MAKEFUN_INPUT_DIR"] = "/tmp/prof-input"
+              env["MAKEFUN_OUTPUT_DIR"] = "/tmp/prof-output"
+              subprocess.run(
+                  ["node", os.path.join(kit, "program/generator/draw.ts")],
+                  check=True,
+                  env=env,
+                  stdout=subprocess.DEVNULL,
+              )
+              shutil.copyfile("/tmp/prof-output/input/cases.json", "/input/cases.json")
+              old = os.environ.get("MAKEFUN_OUTPUT_DIR")
+              os.environ["MAKEFUN_OUTPUT_DIR"] = "/output"
+              proc = subprocess.run(
+                  ["node", "profile.node"],
+                  check=True,
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.PIPE,
+                  text=True,
+              )
+              if old is None:
+                  os.environ.pop("MAKEFUN_OUTPUT_DIR", None)
+              else:
+                  os.environ["MAKEFUN_OUTPUT_DIR"] = old
+              line = next(x for x in proc.stderr.splitlines() if x.startswith("V92_PROF"))
+              found = dict((k, int(v)) for k, v in re.findall(r"(\w+)=(\d+)", line))
+              for key in fields:
+                  totals[key] += found[key]
+              hashes += found["hashes"]
+              probes += found["probes"]
+              print(line)
+          print("TOTALS", totals, "hashes", hashes, "probes", probes)
+          PY
