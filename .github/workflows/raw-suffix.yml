@@ -1,0 +1,111 @@
+name: Validate raw suffix candidate
+
+on:
+  push:
+    branches:
+      - raw-suffix
+  workflow_dispatch:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.4"
+      - name: Install Zig
+        run: |
+          python3 -m pip install --user ziglang==0.14.1
+          python3 -m ziglang version
+      - name: Fetch competition kit
+        run: |
+          mkdir -p /tmp/kit
+          cd /tmp/kit
+          curl -fsSL "https://make.fun/c/diff-speed-01-run-20261126/kit" | tar xz
+      - name: Build submitted and raw suffix candidates
+        run: |
+          set -euo pipefail
+          git show 2eac930beee204759d0954e456a2e7b2f671c084:src/leviet_native.c \
+            > /tmp/submitted.c
+          BASE=(
+            -DOUT_CAP=524544
+            -DUSE_MAP_SHARED
+            -DUSE_INPUT_LAZY
+            -DUSE_INPUT_WILLNEED
+            -DUSE_MMAP_WORKSPACE
+            -DUSE_OUTPUT_FALLOCATE
+          )
+          build() {
+            source="$1"
+            output="$2"
+            python3 -m ziglang cc \
+              -target x86_64-linux-gnu \
+              -Os -mavx2 -msse4.2 -mcrc32 -std=c11 \
+              -fPIC -shared -nostdlib -ffreestanding -fno-builtin \
+              -fno-stack-protector -fno-plt -fno-asynchronous-unwind-tables \
+              -fno-ident -fvisibility=hidden -w \
+              -Wno-unknown-attributes -Wno-unused-label \
+              -Wl,--gc-sections,-z,now,-s \
+              "${BASE[@]}" "$source" -o "$output"
+          }
+          build /tmp/submitted.c candidate-base.node
+          build src/leviet_native.c candidate-rawsuffix.node
+          sha256sum candidate-base.node candidate-rawsuffix.node
+          ls -lh candidate-base.node candidate-rawsuffix.node
+      - name: Check failing seed and practice output
+        run: |
+          set -euo pipefail
+          KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
+          sudo mkdir -p /input /output
+          sudo chown "$(id -u):$(id -g)" /input /output
+          rm -rf /tmp/gen-input /tmp/gen-output
+          mkdir -p /tmp/gen-input
+          seed="$(printf '%064x' 4091)"
+          printf '{"schema":"agent-fun/instance-seed/v1","seed":"%s"}\n' "$seed" \
+            > /tmp/gen-input/seed.json
+          MAKEFUN_INPUT_DIR=/tmp/gen-input MAKEFUN_OUTPUT_DIR=/tmp/gen-output \
+            node "$KIT_DIR/program/generator/draw.ts"
+          cp /tmp/gen-output/input/cases.json /input/cases.json
+
+          for run in 1 2 3 4; do
+            rm -f /output/answers.json
+            node candidate-rawsuffix.node
+            node -e '
+              const fs = require("node:fs");
+              const expected = JSON.parse(
+                fs.readFileSync("/tmp/gen-output/reference/expected.json", "utf8"),
+              ).cases.map((entry) => entry.output);
+              const actual = JSON.parse(fs.readFileSync("/output/answers.json", "utf8"));
+              const at = expected.findIndex((entry, index) => entry !== actual[index]);
+              if (at >= 0) throw new Error(`seed 4091 case ${at} differs`);
+              if (actual.length !== expected.length) throw new Error("answer count differs");
+            '
+            echo "seed_4091_run_${run}=exact"
+          done
+
+          cp "$KIT_DIR/practice/input/cases.json" /input/cases.json
+          rm -f /output/answers.json
+          node candidate-rawsuffix.node
+          digest="$(sha256sum /output/answers.json | cut -d" " -f1)"
+          echo "practice_sha256=$digest"
+          test "$digest" = \
+            "2009ac33d9bac5da22f5d97d0e39318ccd8efba1b2f37b4b6c18fa73f8120bb6"
+      - name: Paired correctness and benchmark
+        env:
+          BENCH_CANDIDATES: base,rawsuffix
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /input /output
+          sudo chown "$(id -u):$(id -g)" /input /output
+          KIT_DIR="$(find /tmp/kit -maxdepth 2 -name kit.json -printf '%h\n' | head -1)"
+          python3 bench-focused.py "$KIT_DIR" "$GITHUB_WORKSPACE" 4100 128 12
+      - name: Upload candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: raw-suffix-d-node
+          path: candidate-rawsuffix.node
+          if-no-files-found: error
