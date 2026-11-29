@@ -39,6 +39,10 @@ jobs:
             -DUSE_MMAP_WORKSPACE -DUSE_OUTPUT_FALLOCATE \
             src/leviet_native.c -o d.node
           sha256sum d.node
+          git fetch --no-tags origin 0aff2d1e72409b1c5bd19a8a631efd6dccd89747
+          git show 0aff2d1e72409b1c5bd19a8a631efd6dccd89747:bench-adhitya.node \
+            > adhitya.node
+          sha256sum adhitya.node
       - name: Generate seed and diagnose
         run: |
           set -euo pipefail
@@ -54,6 +58,14 @@ jobs:
             node "$KIT_DIR/program/generator/draw.ts"
           cp /tmp/gen-output/input/cases.json /input/cases.json
           node d.node
+          cp /output/answers.json /tmp/answers-leviet.json
+          node adhitya.node
+          cp /output/answers.json /tmp/answers-adhitya.json
+          echo "LeViet result"
           node diagnose-4091.mjs \
             /tmp/gen-output/reference/expected.json \
-            /output/answers.json
+            /tmp/answers-leviet.json || true
+          echo "Adhitya result"
+          node diagnose-4091.mjs \
+            /tmp/gen-output/reference/expected.json \
+            /tmp/answers-adhitya.json
