@@ -57,10 +57,9 @@ jobs:
             -DUSE_LINE_CACHE_A -DLINE_CACHE_BITS=9
           build cache1k -Os "${BASE[@]}" \
             -DUSE_LINE_CACHE_A -DLINE_CACHE_BITS=10
-          build crc1 -Os "${BASE[@]}" -DUSE_CRC1
-          build crc1-cache512 -Os "${BASE[@]}" \
-            -DUSE_CRC1 -DUSE_LINE_CACHE_A -DLINE_CACHE_BITS=9
           build cache512-o2 -O2 "${BASE[@]}" \
+            -DUSE_LINE_CACHE_A -DLINE_CACHE_BITS=9
+          build cache512-o3 -O3 "${BASE[@]}" \
             -DUSE_LINE_CACHE_A -DLINE_CACHE_BITS=9
       - name: Smoke every candidate
         run: |
@@ -85,7 +84,7 @@ jobs:
           done
       - name: Run paired benchmark
         env:
-          BENCH_CANDIDATES: base,base-o2,cache256,cache512,cache1k,cache512-o2
+          BENCH_CANDIDATES: base,base-o2,cache256,cache512,cache1k,cache512-o2,cache512-o3
         run: |
           set -euo pipefail
           sudo mkdir -p /input /output

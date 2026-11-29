@@ -1165,19 +1165,19 @@ static int64_t scan_old_avx2(uint32_t pos) {
   uint16_t c_id[LINE_CACHE_SIZE];
   __builtin_memset(c_off, 0xff, sizeof(c_off));
 #define CACHE_INTERN_A(OFF, LEN, HASH, IDX, OUT_ID) do { \
-  uint32_t _h = (HASH), _len = (LEN), _off = (OFF); \
-  uint32_t _ci = (_h ^ (_h >> LINE_CACHE_BITS) ^ (_len * 0x9e3779b1u)) & (LINE_CACHE_SIZE - 1); \
-  uint32_t _co = c_off[_ci]; \
-  if (__builtin_expect(_co != 0xffffffffu && c_hash[_ci] == _h && c_len[_ci] == _len, 1) && \
-      __builtin_expect(mem_eq_safe(base + _co, base + _off, _len, end), 1)) { \
-    uint16_t _id = c_id[_ci]; \
-    if (flA[_id] == FL_A1) flA[_id] = FL_A2; \
-    (OUT_ID) = (int)_id; \
+  uint32_t _ch = (HASH), _cl = (LEN), _coff = (OFF); \
+  uint32_t _ci = (_ch ^ (_ch >> LINE_CACHE_BITS) ^ (_cl * 0x9e3779b1u)) & (LINE_CACHE_SIZE - 1); \
+  uint32_t _cached_off = c_off[_ci]; \
+  if (__builtin_expect(_cached_off != 0xffffffffu && c_hash[_ci] == _ch && c_len[_ci] == _cl, 1) && \
+      __builtin_expect(mem_eq_safe(base + _cached_off, base + _coff, _cl, end), 1)) { \
+    uint16_t _cache_id = c_id[_ci]; \
+    if (flA[_cache_id] == FL_A1) flA[_cache_id] = FL_A2; \
+    (OUT_ID) = (int)_cache_id; \
   } else { \
-    int _id = intern_a_hashed(_off, _len, _h, (IDX), end); \
+    int _id = intern_a_hashed(_coff, _cl, _ch, (IDX), end); \
     if (_id >= 0) { \
-      c_off[_ci] = _off; c_hash[_ci] = _h; \
-      c_len[_ci] = (uint16_t)_len; c_id[_ci] = (uint16_t)_id; \
+      c_off[_ci] = _coff; c_hash[_ci] = _ch; \
+      c_len[_ci] = (uint16_t)_cl; c_id[_ci] = (uint16_t)_id; \
     } \
     (OUT_ID) = _id; \
   } \
